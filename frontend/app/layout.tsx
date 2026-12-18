@@ -1,15 +1,27 @@
+
 import type { Metadata } from "next";
+import { AppRouterCacheProvider } from "@mui/material-nextjs/v14-appRouter";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RAG Document Assistant",
-  description: "Upload documents and ask questions grounded in their content.",
+  title: "Knowvia AI — Intelligent Knowledge Workspace",
+  description:
+    "Search, understand and interact with your documents using artificial intelligence.",
+  applicationName: "Knowvia AI",
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <AppRouterCacheProvider>
+          {children}
+        </AppRouterCacheProvider>
+      </body>
     </html>
   );
 }
