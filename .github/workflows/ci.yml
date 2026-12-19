@@ -1,0 +1,91 @@
+name: Knowvia AI CI
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knowvia-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  frontend:
+    name: Frontend tests and Docker build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      - name: Install from lockfile, check TypeScript and run frontend tests
+        run: |
+          bash ci/check-frontend.sh
+      - name: Build the actual frontend Dockerfile
+        run: |
+          docker build --tag knowvia-ci-frontend:local \
+            --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 \
+            --build-arg NEXT_PUBLIC_COGNITO_REGION=ap-south-1 \
+            --build-arg NEXT_PUBLIC_COGNITO_USER_POOL_ID=ap-south-1_CiTest123 \
+            --build-arg NEXT_PUBLIC_COGNITO_CLIENT_ID=ci1234567890example12345678 \
+            frontend
+      - name: Smoke test frontend container (local only)
+        run: |
+          docker run --detach --name knowvia-ci-frontend --network none -e HOSTNAME=0.0.0.0 -e PORT=3000 knowvia-ci-frontend:local
+          docker exec -i knowvia-ci-frontend node - < ci/smoke-frontend.cjs
+      - name: Frontend diagnostic logs
+        if: failure()
+        run: docker logs --tail 100 knowvia-ci-frontend || true
+      - name: Remove ephemeral frontend container
+        if: always()
+        run: docker rm -f knowvia-ci-frontend || true
+
+  backend:
+    name: Backend, PostgreSQL, OCR and API checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: knowvia-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      - name: Validate required files and CI Compose
+        run: |
+          bash ci/check-backend-files.sh
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml config --quiet
+          df -h
+      - name: Build actual backend Dockerfile and test-only image
+        run: |
+          docker build --tag knowvia-ci-backend:local backend
+          docker build --tag knowvia-ci-backend-tests:local --file ci/Dockerfile.backend-tests ci
+      - name: Prepare a fresh PostgreSQL database
+        run: |
+          bash ci/init-test-db.sh
+      - name: Run all backend tests (including opted-in DB and paid-call tests)
+        run: |
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml run --rm -T --no-deps backend python -m pytest -q -ra tests
+      - name: Start backend and smoke test API
+        run: |
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml up -d --no-deps backend
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml exec -T backend python - < ci/smoke-backend.py
+      - name: Backend diagnostic logs
+        if: failure()
+        run: |
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml ps || true
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml logs --tail 120 || true
+          df -h
+      - name: Destroy isolated CI resources
+        if: always()
+        run: |
+          docker compose --env-file ci/test.env -f docker-compose.ci.yml down --volumes --remove-orphans

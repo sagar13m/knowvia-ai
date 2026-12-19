@@ -1,0 +1,4 @@
+# The production-style backend image is built first from backend/Dockerfile.
+# Install test-only tools in a separate layer; do not alter the application image.
+FROM knowvia-ci-backend:local
+RUN python -m pip install --no-cache-dir pytest==8.3.5

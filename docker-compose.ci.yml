@@ -1,0 +1,48 @@
+# CI ONLY: standalone compose file. Never merge with the development or production file.
+# No host ports, no bind mounts, no production database or credentials.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: knowvia_ci
+      POSTGRES_PASSWORD: ci_test_only_password
+      POSTGRES_DB: knowvia_ci
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U knowvia_ci -d knowvia_ci"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - ci_pgdata:/var/lib/postgresql/data
+    networks: [ci_internal]
+  backend:
+    image: knowvia-ci-backend-tests:local
+    environment:
+      DATABASE_URL: postgresql+psycopg2://knowvia_ci:ci_test_only_password@db:5432/knowvia_ci
+      COGNITO_REGION: ap-south-1
+      AWS_REGION: ap-south-1
+      AWS_DEFAULT_REGION: ap-south-1
+      COGNITO_USER_POOL_ID: ap-south-1_CiTest123
+      COGNITO_CLIENT_ID: ci1234567890example12345678
+      COGNITO_APP_CLIENT_ID: ci1234567890example12345678
+      OPENAI_API_KEY: ""
+      KNOWVIA_LLM_ENABLED: "false"
+      KNOWVIA_EXPOSE_API_DOCS: "true"
+      CORS_ORIGINS: http://localhost:3000
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      RAG_RERANKER_ENABLED: "false"
+      RUN_HYBRID_DB_TEST: "1"
+      RUN_PAGE_DB_TEST: "1"
+      RUN_EVAL_DB_TEST: "1"
+      RUN_QUOTA_DB_TEST: "1"
+      RUN_PAID_GATE_TEST: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [ci_internal]
+networks:
+  ci_internal:
+    internal: true
+volumes:
+  ci_pgdata:
