@@ -1,6 +1,6 @@
 """Request and response schemas for Knowvia AI."""
 from datetime import datetime
-from typing import Annotated, List
+from typing import Annotated, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -53,6 +53,9 @@ class AskResponse(BaseModel):
     used_llm: bool
     # Retained in the saved response JSON. Older conversations default to all.
     document_ids: list[int] | None = None
+    # Optional defaults preserve compatibility with older saved turns.
+    retrieval_query: str | None = None
+    query_rewrite_method: Literal["direct", "llm", "heuristic"] = "direct"
     conversation_id: int | None = None
     turn_id: int | None = None
 

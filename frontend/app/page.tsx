@@ -37,6 +37,8 @@ type AskResponse = {
   sources: SourceOut[];
   used_llm: boolean;
   document_ids?: number[] | null;
+  retrieval_query?: string | null;
+  query_rewrite_method?: "direct" | "llm" | "heuristic";
   conversation_id?: number | null;
   turn_id?: number | null;
 };
@@ -639,6 +641,12 @@ function KnowledgeWorkspace() {
                               {turn.response ? (
                                 <>
                                   <Typography sx={{ lineHeight: 1.85, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{turn.response.answer}</Typography>
+                                  {turn.response.query_rewrite_method && turn.response.query_rewrite_method !== "direct" && turn.response.retrieval_query && (
+                                    <Box sx={{ mt: 1.5, px: 1.5, py: 1, borderLeft: "2px solid", borderColor: "primary.light", bgcolor: "#F8F8FF" }}>
+                                      <Typography variant="caption" fontWeight={700} color="primary.dark">{turn.response.query_rewrite_method === "llm" ? "Context-aware search" : "Context-assisted search (fallback)"}</Typography>
+                                      <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>{turn.response.retrieval_query}</Typography>
+                                    </Box>
+                                  )}
                                   <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 1.5 }}>
                                     <Chip size="small" variant="outlined" color={turn.response.used_llm ? "primary" : "default"} label={turn.response.used_llm ? "AI-generated" : "Retrieved excerpts"} />
                                     {turn.response.document_ids && <Chip size="small" variant="outlined" label={`${turn.response.document_ids.length} selected ${turn.response.document_ids.length === 1 ? "document" : "documents"}`} />}
@@ -653,7 +661,7 @@ function KnowledgeWorkspace() {
                                 <Alert severity="error">{turn.error}</Alert>
                               ) : (
                                 <Stack direction="row" alignItems="center" spacing={1.2}>
-                                  <CircularProgress size={18} /><Typography color="text.secondary" variant="body2">Searching your documents and saving the answer…</Typography>
+                                  <CircularProgress size={18} /><Typography color="text.secondary" variant="body2">Understanding your question, searching documents and saving the answer…</Typography>
                                 </Stack>
                               )}
                             </Box>
@@ -691,7 +699,7 @@ function KnowledgeWorkspace() {
                     </Stack>
                   </Paper>
                   <Typography variant="caption" display="block" color="text.secondary" textAlign="center" sx={{ mt: 1.5 }}>
-                    The chosen scope applies to each new question. Conversations are saved.
+                    Follow-up questions use recent conversation context within the same document scope.
                   </Typography>
                 </Box>
               </Paper>

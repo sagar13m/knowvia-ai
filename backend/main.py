@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from auth import require_user
-from models import Chunk, Document, get_db, init_db
+from models import ChatTurn, Chunk, Conversation, Document, get_db, init_db
 from schemas import AskRequest, AskResponse, DocumentOut, SourceOut
 from document_service import (
     extract_document_text,
@@ -24,7 +24,11 @@ from document_service import (
     DocumentValidationError,
     MAX_FILE_SIZE,
 )
-from rag_core import build_prompt, chunk_text
+from rag_core import chunk_text
+from conversation_context import (
+    MAX_HISTORY_TURNS, RetrievalQuery, build_retrieval_query,
+    grounded_answer_messages, select_recent_history,
+)
 from conversation_service import (
     router as conversation_router,
     get_owned_conversation,
@@ -37,7 +41,7 @@ logger = logging.getLogger("knowvia")
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.2.0",
+    version="1.3.0",
 )
 
 cors_origins = [
@@ -72,7 +76,7 @@ def on_startup() -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.2.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.3.0"}
 
 
 @app.get("/auth/me")
@@ -192,6 +196,62 @@ def delete_document(
     return {"status": "deleted", "id": document_id}
 
 
+def load_rewrite_history(
+    db: Session, conversation_id: int, user_sub: str,
+    document_ids: list[int] | None,
+):
+    # Query server-side history only, and retain the owner filter even after
+    # get_owned_conversation has verified this conversation.
+    rows = db.execute(
+        select(ChatTurn.question, ChatTurn.response)
+        .join(Conversation, ChatTurn.conversation_id == Conversation.id)
+        .where(Conversation.owner_sub == user_sub, Conversation.id == conversation_id)
+        .order_by(ChatTurn.id.desc())
+        .limit(MAX_HISTORY_TURNS)
+    ).all()
+
+    # Previous answer text is usable for disambiguation only when every source
+    # still belongs to a currently authorized document in the current scope.
+    source_ids = set()
+    for _, response in rows:
+        if not isinstance(response, dict) or not isinstance(response.get("sources"), list):
+            continue
+        for source in response["sources"]:
+            if isinstance(source, dict) and type(source.get("document_id")) is int:
+                source_ids.add(source["document_id"])
+    if document_ids is not None:
+        source_ids.intersection_update(document_ids)
+    available = set()
+    if source_ids:
+        available = set(db.execute(
+            select(Document.id).where(
+                Document.owner_sub == user_sub, Document.id.in_(source_ids)
+            )
+        ).scalars().all())
+    return select_recent_history(rows, document_ids, available)
+
+
+def rewrite_with_openai(messages: list[dict[str, str]]) -> str | None:
+    # The first question in a conversation does not call this function.
+    try:
+        from openai import OpenAI
+
+        with OpenAI(api_key=os.environ["OPENAI_API_KEY"], timeout=15.0, max_retries=0) as client:
+            response = client.chat.completions.create(
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                messages=messages,
+                temperature=0.0,
+                max_tokens=256,
+            )
+        choice = response.choices[0]
+        if choice.finish_reason != "stop":
+            return None
+        return choice.message.content
+    except Exception as exc:
+        logger.warning("Conversation query rewriting unavailable: %s", type(exc).__name__)
+        return None
+
+
 @app.post("/ask", response_model=AskResponse)
 def ask_question(
     payload: AskRequest,
@@ -216,9 +276,20 @@ def ask_question(
                 status_code=404, detail="One or more selected documents are unavailable."
             )
 
+    history = []
+    if payload.conversation_id is not None:
+        history = load_rewrite_history(
+            db, payload.conversation_id, user_sub, payload.document_ids
+        )
+
+    # Release the DB transaction before external rewriting or model computation.
     db.rollback()
+    retrieval_query = build_retrieval_query(
+        payload.question, history,
+        rewrite=rewrite_with_openai if os.getenv("OPENAI_API_KEY") else None,
+    )
     question_embedding = get_embedding_model().encode(
-        payload.question, normalize_embeddings=True
+        retrieval_query.text, normalize_embeddings=True
     ).tolist()
 
     distance = Chunk.embedding.cosine_distance(question_embedding)
@@ -256,7 +327,7 @@ def ask_question(
     # transaction before the potentially slow external model call.
     db.rollback()
     answer, used_llm = generate_answer(
-        payload.question, [source.excerpt for source in sources]
+        payload.question, retrieval_query, [source.excerpt for source in sources]
     )
     return save_chat_turn(
         db=db,
@@ -265,12 +336,16 @@ def ask_question(
         answer=AskResponse(
             answer=answer, sources=sources, used_llm=used_llm,
             document_ids=payload.document_ids,
+            retrieval_query=retrieval_query.text,
+            query_rewrite_method=retrieval_query.method,
         ),
         conversation_id=payload.conversation_id,
     )
 
 
-def generate_answer(question: str, context_chunks: List[str]) -> tuple[str, bool]:
+def generate_answer(
+    question: str, retrieval_query: RetrievalQuery, context_chunks: List[str]
+) -> tuple[str, bool]:
     fallback = "\n\n".join(context_chunks[:2])
     if not os.getenv("OPENAI_API_KEY"):
         return fallback, False
@@ -283,7 +358,7 @@ def generate_answer(question: str, context_chunks: List[str]) -> tuple[str, bool
         ) as client:
             response = client.chat.completions.create(
                 model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-                messages=[{"role": "user", "content": build_prompt(question, context_chunks)}],
+                messages=grounded_answer_messages(question, retrieval_query, context_chunks),
                 temperature=0.2,
             )
 
