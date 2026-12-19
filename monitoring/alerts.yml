@@ -1,0 +1,34 @@
+groups:
+  - name: knowvia
+    rules:
+      - alert: KnowviaMetricsUnavailable
+        expr: up{job="knowvia"} == 0 or absent(up{job="knowvia"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus cannot scrape Knowvia
+      - alert: KnowviaDatabaseNotReady
+        expr: knowvia_db_ready{job="knowvia"} == 0 or (time() - knowvia_db_last_probe_timestamp_seconds{job="knowvia"} > 60)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Readiness probe failed or is stale
+      - alert: KnowviaHighServerErrorRate
+        expr: |
+          (sum(increase(knowvia_http_requests_total{job="knowvia",status_class="5xx"}[5m])) /
+          clamp_min(sum(increase(knowvia_http_requests_total{job="knowvia"}[5m])), 1) > 0.10)
+          and sum(increase(knowvia_http_requests_total{job="knowvia"}[5m])) >= 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 10 percent of requests reported server errors
+      - alert: KnowviaRateLimitPressure
+        expr: sum(increase(knowvia_http_rejections_total{job="knowvia",reason="rate_limit"}[5m])) > 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Repeated rate limit rejections

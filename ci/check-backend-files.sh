@@ -7,6 +7,8 @@ required=(
   backend/requirements.txt
   backend/auth.py
   backend/main.py
+  backend/observability.py
+  backend/tests/test_observability.py
   backend/models.py
   backend/document_service.py
   backend/migrations/002_create_conversations.sql

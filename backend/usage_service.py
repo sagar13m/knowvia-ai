@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException
 from sqlalchemy import text, select, func
 from sqlalchemy.exc import SQLAlchemyError
 
+from observability import METRICS
 from auth import require_user
 from models import engine, Document, Chunk
 from quota_policy import (
@@ -114,13 +115,17 @@ def authorize_llm(user_sub: str) -> bool:
     admission fails. The attempt count is not an exact token or dollar bill.
     """
     if not llm_configured():
+        METRICS.admission("disabled")
         return False
     try:
         reserve(subject_for(user_sub), [RULES["llm_day"], RULES["global_llm_day"]])
+        METRICS.admission("reserved")
         return True
     except QuotaExceeded:
+        METRICS.admission("quota_denied")
         return False
     except SQLAlchemyError:
+        METRICS.admission("db_unavailable")
         logger.error("AI quota unavailable; using extractive fallback")
         return False
 

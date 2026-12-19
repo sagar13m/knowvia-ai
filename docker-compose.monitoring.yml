@@ -1,0 +1,65 @@
+# LOCAL MONITORING overlay only. Use with the existing docker-compose.yml.
+# No changes to the existing DB service, credentials, or application ports.
+services:
+  backend:
+    environment:
+      KNOWVIA_METRICS_TOKEN_FILE: /run/secrets/knowvia_metrics_token
+    secrets:
+      - knowvia_metrics_token
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4).close()"]
+      interval: 15s
+      timeout: 6s
+      retries: 3
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=500MB
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - knowvia_prometheus:/prometheus
+    secrets:
+      - knowvia_metrics_token
+    depends_on:
+      - backend
+  grafana:
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/knowvia_grafana_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - knowvia_grafana:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    secrets:
+      - knowvia_grafana_password
+    depends_on:
+      - prometheus
+secrets:
+  knowvia_metrics_token:
+    file: ./monitoring/.secrets/metrics-token
+  knowvia_grafana_password:
+    file: ./monitoring/.secrets/grafana-password
+volumes:
+  knowvia_prometheus:
+  knowvia_grafana:

@@ -8,13 +8,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from sentence_transformers import SentenceTransformer
-from sqlalchemy import select, func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, func, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from usage_service import (
@@ -23,7 +23,7 @@ from usage_service import (
 )
 from quota_policy import bool_env
 from request_safety import RequestSafetyMiddleware
-from models import ChatTurn, Chunk, Conversation, Document, SessionLocal, get_db, init_db
+from models import ChatTurn, Chunk, Conversation, Document, SessionLocal, engine, get_db, init_db
 from schemas import AskRequest, AskResponse, DocumentOut, SourceOut, RetrievalMethod
 from retrieval_service import retrieve_sources
 from document_service import (
@@ -43,13 +43,12 @@ from conversation_service import (
     save_chat_turn,
 )
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("knowvia")
+from observability import METRICS, ObservabilityMiddleware, configure_logging, event, metrics_authorized
 
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.8.0",
+    version="1.9.0",
     docs_url="/docs" if bool_env("KNOWVIA_EXPOSE_API_DOCS", True) else None,
     redoc_url="/redoc" if bool_env("KNOWVIA_EXPOSE_API_DOCS", True) else None,
     openapi_url="/openapi.json" if bool_env("KNOWVIA_EXPOSE_API_DOCS", True) else None,
@@ -68,8 +67,9 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
-    expose_headers=["Retry-After"],
+    expose_headers=["Retry-After", "X-Request-ID"],
 )
+app.add_middleware(ObservabilityMiddleware)
 app.include_router(conversation_router)
 
 _embedding_model: Optional[SentenceTransformer] = None
@@ -78,21 +78,68 @@ _embedding_model: Optional[SentenceTransformer] = None
 def get_embedding_model() -> SentenceTransformer:
     global _embedding_model
     if _embedding_model is None:
-        logger.info("Loading embedding model")
+        event("embedding_model_loading")
         _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
     return _embedding_model
 
 
 @app.on_event("startup")
 def on_startup() -> None:
-    init_db()
-    validate_usage_schema()
-    logger.info("Knowvia AI backend started")
+    configure_logging()
+    try:
+        init_db()
+        validate_usage_schema()
+    except Exception as exc:
+        event("startup_failed", logging.ERROR, error_type=type(exc).__name__)
+        raise
+    event("startup_ready")
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.8.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.9.0"}
+
+
+@app.get("/ready", include_in_schema=False)
+def readiness():
+    # This is a DB/schema check only, not a model warmup, provider or Cognito check.
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '2000ms'")
+            conn.execute(text("SELECT 1"))
+            conn.execute(text("SELECT subject, bucket, window_start, expires_at, used FROM knowvia_usage_counters LIMIT 0"))
+        METRICS.readiness(True)
+        return {"status": "ready"}
+    except SQLAlchemyError:
+        METRICS.readiness(False)
+        return JSONResponse({"status": "not_ready"}, status_code=503)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics(request: Request):
+    # Disabled by default; even an authenticated app user cannot access operator metrics.
+    if not metrics_authorized(request.headers.get("authorization", "")):
+        raise HTTPException(status_code=404, detail="Not found")
+    return Response(METRICS.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    # Starlette's outer error handler runs after our middleware unwinds.
+    # Preserve the correlation ID and security headers for unexpected 500s.
+    headers = {
+        "Cache-Control": "no-store, no-transform", "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+    }
+    rid = getattr(request.state, "request_id", None)
+    if rid:
+        headers["X-Request-ID"] = rid
+    origin = request.headers.get("origin")
+    if origin in cors_origins:
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Expose-Headers"] = "Retry-After, X-Request-ID"
+        headers["Vary"] = "Origin"
+    return JSONResponse({"detail": "Internal server error"}, status_code=500, headers=headers)
 
 
 @app.get("/auth/me")
@@ -169,7 +216,7 @@ def upload_document(
 
         document_id = document.id
         db.commit()
-        logger.info("Document indexed: id=%s, chunks=%s", document_id, len(chunks))
+        event("document_indexed")
         return DocumentOut(
             id=document_id, filename=filename, chunk_count=len(chunks),
             page_count=extracted.page_count, ocr_page_count=extracted.ocr_page_count,
@@ -185,11 +232,11 @@ def upload_document(
         constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
         if constraint == "uq_documents_owner_content_sha256":
             raise HTTPException(status_code=409, detail="This file already exists in your workspace.") from None
-        logger.error("Document indexing integrity error")
+        event("document_indexing_integrity_error", logging.ERROR)
         raise HTTPException(status_code=500, detail="Unable to process the document.") from None
     except Exception as exc:
         db.rollback()
-        logger.error("Document indexing failed: %s", type(exc).__name__)
+        event("document_indexing_failed", logging.ERROR, error_type=type(exc).__name__)
         raise HTTPException(status_code=500, detail="Unable to process the document.") from None
 
 
@@ -234,7 +281,7 @@ def delete_document(
         db.commit()
     except Exception as exc:
         db.rollback()
-        logger.error("Document deletion failed: %s", type(exc).__name__)
+        event("document_deletion_failed", logging.ERROR, error_type=type(exc).__name__)
         raise HTTPException(status_code=500, detail="Unable to delete the document.") from None
 
     return {"status": "deleted", "id": document_id}
@@ -295,7 +342,7 @@ def rewrite_with_openai(messages: list[dict[str, str]], user_sub: str) -> str | 
             return None
         return choice.message.content
     except Exception as exc:
-        logger.warning("Conversation query rewriting unavailable: %s", type(exc).__name__)
+        event("rewrite_unavailable", logging.WARNING, error_type=type(exc).__name__)
         return None
 
 
@@ -342,6 +389,7 @@ def prepare_question(
         question_embedding=question_embedding, top_k=payload.top_k,
     )
 
+    METRICS.retrieved(method if sources else "no_sources")
     if not sources:
         raise HTTPException(
             status_code=404,
@@ -474,6 +522,6 @@ def generate_answer(
         if choice.finish_reason == "stop" and answer and answer.strip():
             return answer.strip(), True
     except Exception as exc:
-        logger.warning("AI answer generation failed: %s", type(exc).__name__)
+        event("answer_generation_failed", logging.WARNING, error_type=type(exc).__name__)
 
     return fallback, False

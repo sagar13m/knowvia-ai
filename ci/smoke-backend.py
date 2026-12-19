@@ -1,5 +1,6 @@
 """Run from inside the isolated test backend. No actual login or paid calls."""
 import json
+import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -35,7 +36,14 @@ assert health["service"] == "Knowvia AI", health
 assert health.get("version"), health
 assert "no-store" in headers.get("Cache-Control", "")
 assert headers.get("X-Content-Type-Options") == "nosniff"
-print("Backend health and security headers passed:", health["version"])
+assert re.fullmatch(r"[a-f0-9]{32}", headers.get("X-Request-ID", ""))
+print("Backend health, request ID and security headers passed:", health["version"])
+status, headers, raw = request("/ready")
+assert status == 200 and json.loads(raw)["status"] == "ready"
+assert re.fullmatch(r"[a-f0-9]{32}", headers.get("X-Request-ID", ""))
+status, _, _ = request("/metrics")
+assert status == 404, f"Operator metrics unexpectedly enabled in CI: {status}"
+print("Database readiness and disabled-by-default metrics passed.")
 
 for path in ("/documents", "/conversations", "/usage", "/auth/me"):
     status, _, _ = request(path)
@@ -56,6 +64,7 @@ for origin, allowed in (("http://localhost:3000", True), ("https://untrusted.inv
     })
     if allowed:
         assert status == 200 and headers.get("Access-Control-Allow-Origin") == origin
+        assert re.fullmatch(r"[a-f0-9]{32}", headers.get("X-Request-ID", ""))
     else:
         assert headers.get("Access-Control-Allow-Origin") is None
 print("CORS preflight checks passed.")
