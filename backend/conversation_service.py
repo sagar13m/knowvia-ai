@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from auth import require_user
+from usage_service import require_metered_user
 from models import Conversation, ChatTurn, get_db
 from schemas import AskResponse, ConversationOut, ConversationDetail, ChatTurnOut
 
@@ -66,7 +66,7 @@ def save_chat_turn(
 
 @router.get("", response_model=list[ConversationOut])
 def list_conversations(
-    db: Session = Depends(get_db), user_sub: str = Depends(require_user)
+    db: Session = Depends(get_db), user_sub: str = Depends(require_metered_user)
 ):
     return db.execute(
         select(Conversation)
@@ -80,7 +80,7 @@ def list_conversations(
 def get_conversation(
     conversation_id: int,
     db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
+    user_sub: str = Depends(require_metered_user),
 ):
     conversation = get_owned_conversation(db, conversation_id, user_sub)
     turns = db.execute(
@@ -108,7 +108,7 @@ def get_conversation(
 def delete_conversation(
     conversation_id: int,
     db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
+    user_sub: str = Depends(require_metered_user),
 ):
     conversation = get_owned_conversation(db, conversation_id, user_sub, lock=True)
     try:

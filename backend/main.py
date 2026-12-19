@@ -13,11 +13,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from sentence_transformers import SentenceTransformer
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from auth import require_user
+from usage_service import (
+    require_metered_user, require_ask_user, require_upload_user,
+    get_usage, authorize_llm, llm_configured, ANSWER_MAX_TOKENS, ensure_storage_capacity, validate_usage_schema,
+)
+from quota_policy import bool_env
+from request_safety import RequestSafetyMiddleware
 from models import ChatTurn, Chunk, Conversation, Document, SessionLocal, get_db, init_db
 from schemas import AskRequest, AskResponse, DocumentOut, SourceOut, RetrievalMethod
 from retrieval_service import retrieve_sources
@@ -44,7 +49,10 @@ logger = logging.getLogger("knowvia")
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.7.0",
+    version="1.8.0",
+    docs_url="/docs" if bool_env("KNOWVIA_EXPOSE_API_DOCS", True) else None,
+    redoc_url="/redoc" if bool_env("KNOWVIA_EXPOSE_API_DOCS", True) else None,
+    openapi_url="/openapi.json" if bool_env("KNOWVIA_EXPOSE_API_DOCS", True) else None,
 )
 
 cors_origins = [
@@ -52,11 +60,15 @@ cors_origins = [
     for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
     if origin.strip()
 ]
+if "*" in cors_origins:
+    raise RuntimeError("Use explicit CORS_ORIGINS; wildcard origins are not allowed.")
+app.add_middleware(RequestSafetyMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
+    expose_headers=["Retry-After"],
 )
 app.include_router(conversation_router)
 
@@ -74,24 +86,30 @@ def get_embedding_model() -> SentenceTransformer:
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
+    validate_usage_schema()
     logger.info("Knowvia AI backend started")
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.7.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.8.0"}
 
 
 @app.get("/auth/me")
-def get_authenticated_user(user_sub: str = Depends(require_user)):
+def get_authenticated_user(user_sub: str = Depends(require_metered_user)):
     return {"authenticated": True, "user_id": user_sub}
+
+
+@app.get("/usage")
+def usage(user_sub: str = Depends(require_metered_user)):
+    return get_usage(user_sub)
 
 
 @app.post("/documents/upload", response_model=DocumentOut)
 def upload_document(
     file: UploadFile,
     db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
+    user_sub: str = Depends(require_upload_user),
 ):
     try:
         filename = validate_filename(file.filename or "untitled")
@@ -128,7 +146,10 @@ def upload_document(
         raise HTTPException(status_code=400, detail="No usable text chunks were found.")
 
     try:
+        ensure_storage_capacity(db, user_sub, len(chunks))
+        db.rollback()  # no database transaction during model inference
         embeddings = get_embedding_model().encode([chunk.text for chunk in chunks], normalize_embeddings=True)
+        ensure_storage_capacity(db, user_sub, len(chunks), lock=True)
         document = Document(
             filename=filename, owner_sub=user_sub, content_sha256=fingerprint,
             page_count=extracted.page_count, ocr_page_count=extracted.ocr_page_count,
@@ -154,6 +175,9 @@ def upload_document(
             page_count=extracted.page_count, ocr_page_count=extracted.ocr_page_count,
             unindexed_page_count=extracted.unindexed_page_count,
         )
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError as exc:
         db.rollback()
         # Concurrent identical uploads may both pass the initial lookup.
@@ -171,20 +195,23 @@ def upload_document(
 
 @app.get("/documents", response_model=List[DocumentOut])
 def list_documents(
-    db: Session = Depends(get_db), user_sub: str = Depends(require_user)
+    db: Session = Depends(get_db), user_sub: str = Depends(require_metered_user)
 ):
+    # Count chunks inside PostgreSQL instead of loading all text and vectors.
     documents = db.execute(
-        select(Document)
+        select(Document, func.count(Chunk.id).label("chunk_count"))
+        .outerjoin(Chunk, Chunk.document_id == Document.id)
         .where(Document.owner_sub == user_sub)
+        .group_by(Document.id)
         .order_by(Document.id.desc())
-    ).scalars().all()
+    ).all()
     return [
         DocumentOut(
-            id=d.id, filename=d.filename, chunk_count=len(d.chunks),
+            id=d.id, filename=d.filename, chunk_count=chunk_count,
             page_count=d.page_count, ocr_page_count=d.ocr_page_count,
             unindexed_page_count=d.unindexed_page_count,
         )
-        for d in documents
+        for d, chunk_count in documents
     ]
 
 
@@ -192,7 +219,7 @@ def list_documents(
 def delete_document(
     document_id: int,
     db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
+    user_sub: str = Depends(require_metered_user),
 ):
     document = db.execute(
         select(Document).where(
@@ -248,8 +275,11 @@ def load_rewrite_history(
     return select_recent_history(rows, document_ids, available)
 
 
-def rewrite_with_openai(messages: list[dict[str, str]]) -> str | None:
-    # The first question in a conversation does not call this function.
+def rewrite_with_openai(messages: list[dict[str, str]], user_sub: str) -> str | None:
+    # First questions do not need rewriting; each actual paid attempt reserves
+    # its own user + service quota. Budget denial switches to local heuristic.
+    if not authorize_llm(user_sub):
+        return None
     try:
         from openai import OpenAI
 
@@ -300,7 +330,7 @@ def prepare_question(
     db.rollback()
     retrieval_query = build_retrieval_query(
         payload.question, history,
-        rewrite=rewrite_with_openai if os.getenv("OPENAI_API_KEY") else None,
+        rewrite=(lambda messages: rewrite_with_openai(messages, user_sub)) if llm_configured() else None,
     )
     question_embedding = get_embedding_model().encode(
         retrieval_query.text, normalize_embeddings=True
@@ -327,12 +357,12 @@ def prepare_question(
 def ask_question(
     payload: AskRequest,
     db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
+    user_sub: str = Depends(require_ask_user),
 ):
     # Preserve the original non-streaming API for existing API consumers.
     retrieval_query, sources, method = prepare_question(payload, db, user_sub)
     answer, used_llm = generate_answer(
-        payload.question, retrieval_query, [source.excerpt for source in sources]
+        payload.question, retrieval_query, [source.excerpt for source in sources], user_sub
     )
     return save_chat_turn(
         db=db,
@@ -361,7 +391,7 @@ async def openai_answer_tokens(question: str, query: RetrievalQuery, excerpts: l
             model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
             messages=grounded_answer_messages(question, query, excerpts),
             temperature=0.2,
-            max_tokens=1800,
+            max_tokens=ANSWER_MAX_TOKENS,
             stream=True,
         )
         async with stream:
@@ -394,7 +424,7 @@ def save_stream_turn(
 def ask_question_stream(
     payload: AskRequest,
     db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
+    user_sub: str = Depends(require_ask_user),
 ):
     # Ownership/validation and retrieval finish before streaming starts. Invalid
     # requests still get standard HTTP errors, not a successful 200 stream.
@@ -413,33 +443,35 @@ def ask_question_stream(
         return await run_in_threadpool(save_stream_turn, payload, user_sub, response)
 
     return StreamingResponse(
-        stream_answer_events(base, tokens if os.getenv("OPENAI_API_KEY") else None, persist),
+        stream_answer_events(base, tokens if authorize_llm(user_sub) else None, persist),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 
 def generate_answer(
-    question: str, retrieval_query: RetrievalQuery, context_chunks: List[str]
+    question: str, retrieval_query: RetrievalQuery, context_chunks: List[str], user_sub: str
 ) -> tuple[str, bool]:
     fallback = "\n\n".join(context_chunks[:2])
-    if not os.getenv("OPENAI_API_KEY"):
+    if not authorize_llm(user_sub):
         return fallback, False
 
     try:
         from openai import OpenAI
 
         with OpenAI(
-            api_key=os.environ["OPENAI_API_KEY"], timeout=30.0, max_retries=1
+            api_key=os.environ["OPENAI_API_KEY"], timeout=30.0, max_retries=0
         ) as client:
             response = client.chat.completions.create(
                 model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                 messages=grounded_answer_messages(question, retrieval_query, context_chunks),
                 temperature=0.2,
+                max_tokens=ANSWER_MAX_TOKENS,
             )
 
-        answer = response.choices[0].message.content
-        if answer and answer.strip():
+        choice = response.choices[0]
+        answer = choice.message.content
+        if choice.finish_reason == "stop" and answer and answer.strip():
             return answer.strip(), True
     except Exception as exc:
         logger.warning("AI answer generation failed: %s", type(exc).__name__)

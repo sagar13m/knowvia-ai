@@ -21,6 +21,7 @@ import AuthScreen from "./auth-screen";
 import { readAskStream, type AskResponse, type StreamDraft, type SourceOut } from "./stream-client";
 
 import { citationParts } from "./citation-links";
+import UsagePanel, { type UsageSummary } from "./usage-panel";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -157,6 +158,9 @@ function KnowledgeWorkspace() {
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [loadingDocuments, setLoadingDocuments] = useState(true);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -211,10 +215,29 @@ function KnowledgeWorkspace() {
     return fetch(url, { ...options, headers, cache: "no-store" });
   }, [userSub, getAccessToken]);
 
+  const loadUsage = useCallback(async () => {
+    setUsageLoading(true);
+    setUsageError("");
+    try {
+      const response = await apiFetch(`${API_URL}/usage`);
+      if (!response.ok) throw new Error(await readApiError(response));
+      setUsage(await response.json());
+    } catch (error) {
+      setUsageError(errorMessage(error, "Unable to refresh usage."));
+    } finally {
+      setUsageLoading(false);
+    }
+  }, [apiFetch]);
+
   const loadDocuments = useCallback(async () => {
     setLoadingDocuments(true);
     try {
       const response = await apiFetch(`${API_URL}/documents`);
+      if (response.status === 429) {
+        setApiStatus("online");
+        setNotice({ severity: "warning", message: await readApiError(response) });
+        return;
+      }
       if (!response.ok) throw new Error(await readApiError(response));
       setDocuments(await response.json());
       setApiStatus("online");
@@ -242,7 +265,8 @@ function KnowledgeWorkspace() {
   useEffect(() => {
     void loadDocuments();
     void loadConversations();
-  }, [loadDocuments, loadConversations]);
+    void loadUsage();
+  }, [loadDocuments, loadConversations, loadUsage]);
 
   useEffect(() => {
     // Avoid queuing smooth-scroll animations for every incoming text chunk.
@@ -298,7 +322,7 @@ function KnowledgeWorkspace() {
         method: "POST", body: form,
       });
       if (response.status === 409) {
-        setNotice({ severity: "info", message: "This file already exists in your workspace. No duplicate was indexed." });
+        setNotice({ severity: "info", message: await readApiError(response) });
         return;
       }
       if (!response.ok) throw new Error(await readApiError(response));
@@ -314,6 +338,7 @@ function KnowledgeWorkspace() {
     } finally {
       uploadBusy.current = false;
       setUploading(false);
+      void loadUsage();
     }
   };
 
@@ -398,6 +423,7 @@ function KnowledgeWorkspace() {
       setCanStop(false);
       requestBusy.current = false;
       setAsking(false);
+      void loadUsage();
     }
   };
 
@@ -435,6 +461,7 @@ function KnowledgeWorkspace() {
       if (!response.ok) throw new Error(await readApiError(response));
       if (deleteTarget.kind === "document") {
         await loadDocuments();
+        void loadUsage();
       } else {
         if (conversationId === deleteTarget.id) {
           setConversationId(null);
@@ -600,6 +627,7 @@ function KnowledgeWorkspace() {
         )}
       </Box>
 
+      <UsagePanel usage={usage} error={usageError} loading={usageLoading} onRefresh={() => void loadUsage()} />
       <Box sx={{ flexGrow: 1 }} />
       <Divider />
       <Stack direction="row" spacing={1} alignItems="center">
