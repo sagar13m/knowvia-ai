@@ -39,12 +39,20 @@ class AskRequest(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+RetrievalMethod = Literal["semantic", "hybrid_rrf", "semantic_cross_encoder", "hybrid_rrf_cross_encoder"]
+
+
 class SourceOut(BaseModel):
     document: str
     chunk_index: int
     excerpt: str
     similarity: float
     document_id: int | None = None
+    match_type: Literal["semantic", "keyword", "both"] | None = None
+    semantic_rank: int | None = None
+    keyword_rank: int | None = None
+    fusion_score: float | None = None
+    reranker_score: float | None = None
 
 
 class AskResponse(BaseModel):
@@ -56,6 +64,7 @@ class AskResponse(BaseModel):
     # Optional defaults preserve compatibility with older saved turns.
     retrieval_query: str | None = None
     query_rewrite_method: Literal["direct", "llm", "heuristic"] = "direct"
+    retrieval_method: RetrievalMethod = "semantic"
     conversation_id: int | None = None
     turn_id: int | None = None
 

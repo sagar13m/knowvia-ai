@@ -19,7 +19,8 @@ from sqlalchemy.orm import Session
 
 from auth import require_user
 from models import ChatTurn, Chunk, Conversation, Document, SessionLocal, get_db, init_db
-from schemas import AskRequest, AskResponse, DocumentOut, SourceOut
+from schemas import AskRequest, AskResponse, DocumentOut, SourceOut, RetrievalMethod
+from retrieval_service import retrieve_sources
 from document_service import (
     extract_document_text,
     validate_filename,
@@ -44,7 +45,7 @@ logger = logging.getLogger("knowvia")
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.4.0",
+    version="1.5.0",
 )
 
 cors_origins = [
@@ -79,7 +80,7 @@ def on_startup() -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.4.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.5.0"}
 
 
 @app.get("/auth/me")
@@ -257,7 +258,7 @@ def rewrite_with_openai(messages: list[dict[str, str]]) -> str | None:
 
 def prepare_question(
     payload: AskRequest, db: Session, user_sub: str,
-) -> tuple[RetrievalQuery, list[SourceOut]]:
+) -> tuple[RetrievalQuery, list[SourceOut], RetrievalMethod]:
     # Reject inaccessible conversations before running retrieval or an LLM call.
     if payload.conversation_id is not None:
         get_owned_conversation(db, payload.conversation_id, user_sub)
@@ -292,19 +293,13 @@ def prepare_question(
         retrieval_query.text, normalize_embeddings=True
     ).tolist()
 
-    distance = Chunk.embedding.cosine_distance(question_embedding)
-    statement = (
-        select(Chunk, Document, distance.label("distance"))
-        .join(Document, Chunk.document_id == Document.id)
-        .where(Document.owner_sub == user_sub)
+    sources, method = retrieve_sources(
+        db=db, user_sub=user_sub, document_ids=payload.document_ids,
+        original_query=payload.question, retrieval_query=retrieval_query.text,
+        question_embedding=question_embedding, top_k=payload.top_k,
     )
-    if payload.document_ids is not None:
-        statement = statement.where(Document.id.in_(payload.document_ids))
-    results = db.execute(
-        statement.order_by(distance, Chunk.id).limit(payload.top_k)
-    ).all()
 
-    if not results:
+    if not sources:
         raise HTTPException(
             status_code=404,
             detail=("No searchable text found in the selected documents."
@@ -312,21 +307,7 @@ def prepare_question(
                     else "Upload a document before asking questions."),
         )
 
-    sources = [
-        SourceOut(
-            document=document.filename,
-            document_id=document.id,
-            chunk_index=chunk.chunk_index,
-            excerpt=chunk.content,
-            similarity=round(max(0.0, min(1.0, 1 - dist)), 4),
-        )
-        for chunk, document, dist in results
-    ]
-
-    # Materialize only the required result data and release the database
-    # transaction before the potentially slow external model call.
-    db.rollback()
-    return retrieval_query, sources
+    return retrieval_query, sources, method
 
 
 @app.post("/ask", response_model=AskResponse)
@@ -336,7 +317,7 @@ def ask_question(
     user_sub: str = Depends(require_user),
 ):
     # Preserve the original non-streaming API for existing API consumers.
-    retrieval_query, sources = prepare_question(payload, db, user_sub)
+    retrieval_query, sources, method = prepare_question(payload, db, user_sub)
     answer, used_llm = generate_answer(
         payload.question, retrieval_query, [source.excerpt for source in sources]
     )
@@ -349,6 +330,7 @@ def ask_question(
             document_ids=payload.document_ids,
             retrieval_query=retrieval_query.text,
             query_rewrite_method=retrieval_query.method,
+            retrieval_method=method,
         ),
         conversation_id=payload.conversation_id,
     )
@@ -403,11 +385,12 @@ def ask_question_stream(
 ):
     # Ownership/validation and retrieval finish before streaming starts. Invalid
     # requests still get standard HTTP errors, not a successful 200 stream.
-    query, sources = prepare_question(payload, db, user_sub)
+    query, sources, method = prepare_question(payload, db, user_sub)
     base = AskResponse(
         answer="", sources=sources, used_llm=False,
         document_ids=payload.document_ids,
         retrieval_query=query.text, query_rewrite_method=query.method,
+        retrieval_method=method,
     )
 
     def tokens():

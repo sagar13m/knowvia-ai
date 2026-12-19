@@ -54,3 +54,16 @@ test('wrong content type or out of order stream is rejected', async () => {
   await assert.rejects(readAskStream(new Response('{}'), handlers), /streaming API/);
   await assert.rejects(readAskStream(response([{ type: 'delta', text: 'A' }, done]), handlers), /Missing answer stream metadata/);
 });
+test('hybrid and reranker metadata survive streaming and saved response parsing', async () => {
+  const { seen, handlers } = callbacks();
+  const source = { document: 'policy.txt', document_id: 1, chunk_index: 0, excerpt: 'ZXQ914', match_type: 'keyword', keyword_rank: 1, semantic_rank: null };
+  const method = 'hybrid_rrf_cross_encoder';
+  const result = await readAskStream(response([
+    { ...meta, sources: [source], retrieval_method: method },
+    { type: 'delta', text: 'answer' },
+    { ...done, response: { ...done.response, sources: [source], retrieval_method: method } },
+  ]), handlers);
+  assert.equal(seen.meta[0].retrieval_method, method);
+  assert.equal(result.retrieval_method, method);
+  assert.equal(result.sources[0].match_type, 'keyword');
+});

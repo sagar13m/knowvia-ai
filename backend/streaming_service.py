@@ -33,6 +33,7 @@ async def stream_answer_events(
         document_ids=base.document_ids,
         retrieval_query=base.retrieval_query,
         query_rewrite_method=base.query_rewrite_method,
+        retrieval_method=base.retrieval_method,
     )
     parts: list[str] = []
     count = 0

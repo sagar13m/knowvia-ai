@@ -441,6 +441,7 @@ function KnowledgeWorkspace() {
   const totalChunks = documents.reduce((total, document) => total + document.chunk_count, 0);
   const selectedTurn = turns.find(turn => turn.id === selectedTurnId);
   const activeSources = selectedTurn?.response?.sources ?? selectedTurn?.draft?.sources ?? [];
+  const retrievalMethod = selectedTurn?.response?.retrieval_method ?? selectedTurn?.draft?.retrieval_method;
   const activeTitle = conversations.find(item => item.id === conversationId)?.title;
   const accountName = String(auth.user?.email || auth.user?.name || "Signed-in user");
 
@@ -748,6 +749,12 @@ function KnowledgeWorkspace() {
                   <Typography variant="h6" fontSize={17}>Sources</Typography><Chip size="small" label={activeSources.length} />
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Document excerpts supporting the selected answer.</Typography>
+                {retrievalMethod && activeSources.length > 0 && (
+                  <Stack direction="row" spacing={0.7} useFlexGap flexWrap="wrap" sx={{ mb: 1.5 }}>
+                    <Chip size="small" color="primary" variant="outlined" label={retrievalMethod.startsWith("hybrid") ? "Hybrid search · RRF" : "Semantic search"} />
+                    {retrievalMethod.endsWith("cross_encoder") && <Chip size="small" variant="outlined" label="Cross-encoder reranked" />}
+                  </Stack>
+                )}
                 <Divider sx={{ mb: 2 }} />
                 {activeSources.length === 0 ? (
                   <Stack alignItems="center" spacing={1.2} sx={{ py: 5, color: "text.secondary" }}>
@@ -764,7 +771,8 @@ function KnowledgeWorkspace() {
                         <Typography variant="body2" fontWeight={600} sx={{ mt: 1, overflowWrap: "anywhere" }}>{source.document}</Typography>
                         <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.7} sx={{ mt: 1 }}>
                           <Chip label={`Chunk ${source.chunk_index}`} size="small" variant="outlined" />
-                          {typeof source.similarity === "number" && <Chip label={`${Math.round(source.similarity * 100)}% similarity`} size="small" variant="outlined" />}
+                          {source.match_type && <Chip label={source.match_type === "both" ? "Semantic + keyword" : source.match_type === "keyword" ? "Keyword" : "Semantic"} size="small" color="primary" variant="outlined" />}
+                          {typeof source.similarity === "number" && <Tooltip title="Clipped cosine similarity, not confidence or answer accuracy"><Chip label={`Cosine similarity ${source.similarity.toFixed(2)}`} size="small" variant="outlined" /></Tooltip>}
                         </Stack>
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.2, whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.7, maxHeight: 200, overflowY: "auto" }}>{source.excerpt}</Typography>
                       </Paper>

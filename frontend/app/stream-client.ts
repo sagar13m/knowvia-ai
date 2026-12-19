@@ -5,7 +5,13 @@ export type SourceOut = {
   chunk_index: number;
   excerpt: string;
   similarity?: number;
+  match_type?: "semantic" | "keyword" | "both" | null;
+  semantic_rank?: number | null;
+  keyword_rank?: number | null;
+  fusion_score?: number | null;
+  reranker_score?: number | null;
 };
+export type RetrievalMethod = "semantic" | "hybrid_rrf" | "semantic_cross_encoder" | "hybrid_rrf_cross_encoder";
 export type AskResponse = {
   answer: string;
   sources: SourceOut[];
@@ -13,10 +19,11 @@ export type AskResponse = {
   document_ids?: number[] | null;
   retrieval_query?: string | null;
   query_rewrite_method?: "direct" | "llm" | "heuristic";
+  retrieval_method?: RetrievalMethod;
   conversation_id?: number | null;
   turn_id?: number | null;
 };
-export type StreamMeta = Pick<AskResponse, "sources" | "document_ids" | "retrieval_query" | "query_rewrite_method">;
+export type StreamMeta = Pick<AskResponse, "sources" | "document_ids" | "retrieval_query" | "query_rewrite_method" | "retrieval_method">;
 export type StreamDraft = StreamMeta & { answer: string };
 type Callbacks = { onMeta: (meta: StreamMeta) => void; onDelta: (text: string) => void };
 const MAX_LINE_CHARS = 1_000_000;
@@ -38,11 +45,13 @@ function parseMeta(data: Record<string, unknown>): StreamMeta {
     throw new Error("Invalid document scope in the answer stream.");
   }
   const method = data.query_rewrite_method;
+  const retrieval = data.retrieval_method;
   return {
     sources: data.sources,
     document_ids: document_ids as number[] | null | undefined,
     retrieval_query: typeof data.retrieval_query === "string" ? data.retrieval_query : null,
     query_rewrite_method: method === "llm" || method === "heuristic" ? method : "direct",
+    retrieval_method: retrieval === "hybrid_rrf" || retrieval === "semantic_cross_encoder" || retrieval === "hybrid_rrf_cross_encoder" ? retrieval : "semantic",
   };
 }
 function parseDone(value: unknown): AskResponse {
