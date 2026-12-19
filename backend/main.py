@@ -22,12 +22,11 @@ from models import ChatTurn, Chunk, Conversation, Document, SessionLocal, get_db
 from schemas import AskRequest, AskResponse, DocumentOut, SourceOut, RetrievalMethod
 from retrieval_service import retrieve_sources
 from document_service import (
-    extract_document_text,
+    extract_document, make_chunks, DocumentToolUnavailable,
     validate_filename,
     DocumentValidationError,
     MAX_FILE_SIZE,
 )
-from rag_core import chunk_text
 from conversation_context import (
     MAX_HISTORY_TURNS, RetrievalQuery, build_retrieval_query,
     grounded_answer_messages, select_recent_history,
@@ -45,7 +44,7 @@ logger = logging.getLogger("knowvia")
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.5.0",
+    version="1.6.0",
 )
 
 cors_origins = [
@@ -80,7 +79,7 @@ def on_startup() -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.5.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.6.0"}
 
 
 @app.get("/auth/me")
@@ -117,18 +116,23 @@ def upload_document(
     # Do not keep a database transaction open during text extraction/embedding.
     db.rollback()
     try:
-        text = extract_document_text(filename, raw)
+        extracted = extract_document(filename, raw)
     except DocumentValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
-    chunks = chunk_text(text)
+    except DocumentToolUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    chunks = make_chunks(extracted)
     if not chunks:
         raise HTTPException(status_code=400, detail="No usable text chunks were found.")
 
     try:
-        embeddings = get_embedding_model().encode(chunks, normalize_embeddings=True)
+        embeddings = get_embedding_model().encode([chunk.text for chunk in chunks], normalize_embeddings=True)
         document = Document(
-            filename=filename, owner_sub=user_sub, content_sha256=fingerprint
+            filename=filename, owner_sub=user_sub, content_sha256=fingerprint,
+            page_count=extracted.page_count, ocr_page_count=extracted.ocr_page_count,
+            unindexed_page_count=extracted.unindexed_page_count
         )
         db.add(document)
         db.flush()
@@ -137,14 +141,19 @@ def upload_document(
             db.add(Chunk(
                 document_id=document.id,
                 chunk_index=index,
-                content=chunk,
+                content=chunk.text,
+                page_number=chunk.page_number, extraction_method=chunk.extraction_method,
                 embedding=embedding.tolist(),
             ))
 
         document_id = document.id
         db.commit()
         logger.info("Document indexed: id=%s, chunks=%s", document_id, len(chunks))
-        return DocumentOut(id=document_id, filename=filename, chunk_count=len(chunks))
+        return DocumentOut(
+            id=document_id, filename=filename, chunk_count=len(chunks),
+            page_count=extracted.page_count, ocr_page_count=extracted.ocr_page_count,
+            unindexed_page_count=extracted.unindexed_page_count,
+        )
     except IntegrityError as exc:
         db.rollback()
         # Concurrent identical uploads may both pass the initial lookup.
@@ -170,7 +179,11 @@ def list_documents(
         .order_by(Document.id.desc())
     ).scalars().all()
     return [
-        DocumentOut(id=d.id, filename=d.filename, chunk_count=len(d.chunks))
+        DocumentOut(
+            id=d.id, filename=d.filename, chunk_count=len(d.chunks),
+            page_count=d.page_count, ocr_page_count=d.ocr_page_count,
+            unindexed_page_count=d.unindexed_page_count,
+        )
         for d in documents
     ]
 

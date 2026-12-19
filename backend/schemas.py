@@ -9,6 +9,9 @@ class DocumentOut(BaseModel):
     id: int
     filename: str
     chunk_count: int
+    page_count: int | None = None
+    ocr_page_count: int | None = None
+    unindexed_page_count: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -48,6 +51,8 @@ class SourceOut(BaseModel):
     excerpt: str
     similarity: float
     document_id: int | None = None
+    page_number: int | None = Field(default=None, ge=1)
+    extraction_method: Literal["pdf_text", "ocr", "text"] | None = None
     match_type: Literal["semantic", "keyword", "both"] | None = None
     semantic_rank: int | None = None
     keyword_rank: int | None = None

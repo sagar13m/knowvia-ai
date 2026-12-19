@@ -98,7 +98,7 @@ def retrieve_sources(
     # Hydrate only the bounded union. Repeat owner/scope filters so deleted or
     # inaccessible rows between queries are not returned to the caller.
     details = _scope(select(
-        Chunk.id, Chunk.chunk_index, Chunk.content,
+        Chunk.id, Chunk.chunk_index, Chunk.content, Chunk.page_number, Chunk.extraction_method,
         Document.id.label("document_id"), Document.filename,
         distance.label("distance"),
     ), user_sub, document_ids).where(Chunk.id.in_([r.chunk_id for r in fused]))
@@ -132,6 +132,7 @@ def retrieve_sources(
         sources.append(SourceOut(
             document=row.filename, document_id=row.document_id,
             chunk_index=row.chunk_index, excerpt=row.content, similarity=similarity,
+            page_number=row.page_number, extraction_method=row.extraction_method,
             match_type=candidate.match_type,
             semantic_rank=candidate.semantic_rank, keyword_rank=candidate.keyword_rank,
             fusion_score=candidate.fusion_score,

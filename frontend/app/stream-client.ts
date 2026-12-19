@@ -5,6 +5,8 @@ export type SourceOut = {
   chunk_index: number;
   excerpt: string;
   similarity?: number;
+  page_number?: number | null;
+  extraction_method?: "pdf_text" | "ocr" | "text" | null;
   match_type?: "semantic" | "keyword" | "both" | null;
   semantic_rank?: number | null;
   keyword_rank?: number | null;
@@ -33,7 +35,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function isSources(value: unknown): value is SourceOut[] {
   return Array.isArray(value) && value.every(source => isRecord(source) &&
-    typeof source.document === "string" && typeof source.chunk_index === "number" && typeof source.excerpt === "string");
+    typeof source.document === "string" && typeof source.chunk_index === "number" && typeof source.excerpt === "string" &&
+    (source.page_number == null || isPositiveId(source.page_number)) &&
+    (source.extraction_method == null || source.extraction_method === "pdf_text" || source.extraction_method === "ocr" || source.extraction_method === "text"));
 }
 function isPositiveId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;

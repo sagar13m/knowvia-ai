@@ -32,6 +32,10 @@ class Document(Base):
     owner_sub = Column(String(255), nullable=True, index=True)
     # SHA-256 of original upload bytes; legacy documents may be NULL.
     content_sha256 = Column(String(64), nullable=True)
+    # NULL means legacy or non-PDF (no stable page numbering).
+    page_count = Column(Integer, nullable=True)
+    ocr_page_count = Column(Integer, nullable=True)
+    unindexed_page_count = Column(Integer, nullable=True)
     chunks = relationship(
         "Chunk", back_populates="document", cascade="all, delete-orphan"
     )
@@ -44,6 +48,8 @@ class Chunk(Base):
     document_id = Column(Integer, ForeignKey("documents.id"), nullable=False)
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
+    page_number = Column(Integer, nullable=True)
+    extraction_method = Column(String(16), nullable=True)
     embedding = Column(Vector(EMBEDDING_DIM), nullable=False)
     document = relationship("Document", back_populates="chunks")
 

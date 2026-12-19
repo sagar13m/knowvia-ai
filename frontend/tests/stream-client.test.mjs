@@ -67,3 +67,21 @@ test('hybrid and reranker metadata survive streaming and saved response parsing'
   assert.equal(result.retrieval_method, method);
   assert.equal(result.sources[0].match_type, 'keyword');
 });
+test('page and extraction metadata survive meta and done', async () => {
+  const { seen, handlers } = callbacks();
+  const source = { document: 'scan.pdf', document_id: 1, chunk_index: 3, excerpt: 'ORANGE 928', page_number: 2, extraction_method: 'ocr' };
+  const result = await readAskStream(response([
+    { ...meta, sources: [source] },
+    { type: 'delta', text: 'answer' },
+    { ...done, response: { ...done.response, sources: [source] } },
+  ], 1), handlers);
+  assert.equal(seen.meta[0].sources[0].page_number, 2);
+  assert.equal(result.sources[0].extraction_method, 'ocr');
+});
+test('legacy metadata stays optional; invalid page numbers are rejected', async () => {
+  const { handlers } = callbacks();
+  const source = { document: 'legacy.pdf', chunk_index: 0, excerpt: 'old', page_number: null, extraction_method: null };
+  const result = await readAskStream(response([meta, { ...done, response: { ...done.response, sources: [source] } }]), handlers);
+  assert.equal(result.sources[0].page_number, null);
+  await assert.rejects(readAskStream(response([{ ...meta, sources: [{ ...source, page_number: -1 }] }, done]), handlers), /Invalid source metadata/);
+});

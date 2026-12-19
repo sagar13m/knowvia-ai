@@ -18,14 +18,21 @@ import {
 } from "@mui/icons-material";
 import { useAuth } from "./providers";
 import AuthScreen from "./auth-screen";
-import { readAskStream, type AskResponse, type StreamDraft } from "./stream-client";
+import { readAskStream, type AskResponse, type StreamDraft, type SourceOut } from "./stream-client";
+
+import { citationParts } from "./citation-links";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_SELECTED_DOCUMENTS = 50;
 const FILE_EXTENSIONS = ["pdf", "docx", "txt", "md"];
 
-type DocumentOut = { id: number; filename: string; chunk_count: number };
+type DocumentOut = {
+  id: number; filename: string; chunk_count: number;
+  page_count?: number | null;
+  ocr_page_count?: number | null;
+  unindexed_page_count?: number | null;
+};
 type ChatTurn = {
   id: number;
   question: string;
@@ -113,6 +120,22 @@ export default function Home() {
   );
 }
 
+function sourcePageLabel(source: SourceOut): string | null {
+  if (typeof source.page_number === "number" && Number.isSafeInteger(source.page_number) && source.page_number > 0) {
+    return `Page ${source.page_number}`;
+  }
+  return source.document.toLowerCase().endsWith(".pdf") ? "Page unavailable" : null;
+}
+
+function SourceProvenance({ source }: { source: SourceOut }) {
+  const page = sourcePageLabel(source);
+  return <>
+    {page && <Chip size="small" color={source.page_number ? "primary" : "default"} variant="outlined" label={page} />}
+    {source.extraction_method === "ocr" && <Tooltip title="Text recognized from a rendered scan; verify against the original"><Chip size="small" color="secondary" variant="outlined" label="OCR text" /></Tooltip>}
+    {source.extraction_method === "pdf_text" && <Chip size="small" variant="outlined" label="PDF text" />}
+  </>;
+}
+
 function KnowledgeWorkspace() {
   const auth = useAuth();
   const userSub = auth.user?.sub;
@@ -129,6 +152,7 @@ function KnowledgeWorkspace() {
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [selectedTurnId, setSelectedTurnId] = useState<number | null>(null);
+  const [citationTarget, setCitationTarget] = useState<{ source: SourceOut; index: number } | null>(null);
   const [question, setQuestion] = useState("");
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -278,7 +302,12 @@ function KnowledgeWorkspace() {
         return;
       }
       if (!response.ok) throw new Error(await readApiError(response));
-      setNotice({ severity: "success", message: `${file.name} uploaded and indexed.` });
+      const uploaded: DocumentOut = await response.json();
+      const detail = typeof uploaded.page_count === "number"
+        ? ` ${uploaded.page_count} PDF pages; ${uploaded.ocr_page_count ?? 0} indexed via OCR.`
+        : "";
+      const missed = uploaded.unindexed_page_count ?? 0;
+      setNotice({ severity: missed > 0 ? "warning" : "success", message: `${file.name} uploaded and indexed.${detail}${missed > 0 ? ` ${missed} page(s) contained no readable text and were not indexed.` : ""}` });
       await loadDocuments();
     } catch (error) {
       setNotice({ severity: "error", message: errorMessage(error, "Document upload failed.") });
@@ -529,6 +558,7 @@ function KnowledgeWorkspace() {
           {uploading ? <CircularProgress size={22} /> : <CloudUploadRounded color="primary" sx={{ fontSize: 26 }} />}
           <Typography variant="body2" fontWeight={600} sx={{ mt: 0.5 }}>{uploading ? "Processing..." : "Drop a document here"}</Typography>
           <Typography variant="caption" display="block" color="text.secondary">PDF, DOCX, TXT, MD · Up to 10 MB</Typography>
+          <Typography variant="caption" display="block" color="text.secondary">PDFs: 100 pages max · up to 20 OCR pages</Typography>
           <Button variant="outlined" size="small" sx={{ mt: 1 }} disabled={uploading || busy} onClick={() => fileInputRef.current?.click()}>Browse files</Button>
         </Box>
 
@@ -552,7 +582,9 @@ function KnowledgeWorkspace() {
                 <Avatar variant="rounded" sx={{ width: 34, height: 34, bgcolor: "#EEEDFF", color: "primary.main" }}><DescriptionOutlined fontSize="small" /></Avatar>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography variant="body2" fontWeight={600} noWrap title={document.filename}>{document.filename}</Typography>
-                  <Typography variant="caption" color="text.secondary">{document.chunk_count} chunks</Typography>
+                  <Typography variant="caption" color="text.secondary">{document.chunk_count} chunks{typeof document.page_count === "number" ? ` · ${document.page_count} pages` : ""}</Typography>
+                  {typeof document.ocr_page_count === "number" && document.ocr_page_count > 0 && <Typography variant="caption" display="block" color="secondary.main">{document.ocr_page_count} OCR pages</Typography>}
+                  {typeof document.unindexed_page_count === "number" && document.unindexed_page_count > 0 && <Typography variant="caption" display="block" color="warning.dark">{document.unindexed_page_count} pages not indexed</Typography>}
                 </Box>
                 <Tooltip title="Delete document">
                   <span><IconButton size="small" color="error" aria-label={`Delete ${document.filename}`} disabled={busy || uploading} onClick={() =>
@@ -662,7 +694,18 @@ function KnowledgeWorkspace() {
                               <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>Knowvia AI</Typography>
                               {turn.response ? (
                                 <>
-                                  <Typography sx={{ lineHeight: 1.85, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{turn.response.answer}</Typography>
+                                  <Typography component="div" sx={{ lineHeight: 1.85, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                                    {turn.response.used_llm ? citationParts(turn.response.answer, turn.response.sources.length).map((part, i) => (
+                                      part.sourceIndex === undefined
+                                        ? <span key={i}>{part.text}</span>
+                                        : <Box key={i} component="button" type="button" onClick={() => {
+                                            const source = turn.response!.sources[part.sourceIndex!];
+                                            setSelectedTurnId(turn.id);
+                                            setCitationTarget({ source, index: part.sourceIndex! });
+                                          }} aria-label={`Inspect ${part.text}`}
+                                          sx={{ display: "inline", border: 0, borderRadius: 0.8, p: "2px 5px", mx: 0.25, bgcolor: "#EEEDFF", color: "primary.dark", font: "inherit", fontSize: "0.85em", fontWeight: 700, cursor: "pointer", "&:hover": { bgcolor: "#DDDBFF" }, "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main" } }}>{part.text}</Box>
+                                    )) : turn.response.answer}
+                                  </Typography>
                                   {turn.response.query_rewrite_method && turn.response.query_rewrite_method !== "direct" && turn.response.retrieval_query && (
                                     <Box sx={{ mt: 1.5, px: 1.5, py: 1, borderLeft: "2px solid", borderColor: "primary.light", bgcolor: "#F8F8FF" }}>
                                       <Typography variant="caption" fontWeight={700} color="primary.dark">{turn.response.query_rewrite_method === "llm" ? "Context-aware search" : "Context-assisted search (fallback)"}</Typography>
@@ -770,6 +813,7 @@ function KnowledgeWorkspace() {
                         </Stack>
                         <Typography variant="body2" fontWeight={600} sx={{ mt: 1, overflowWrap: "anywhere" }}>{source.document}</Typography>
                         <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.7} sx={{ mt: 1 }}>
+                          <SourceProvenance source={source} />
                           <Chip label={`Chunk ${source.chunk_index}`} size="small" variant="outlined" />
                           {source.match_type && <Chip label={source.match_type === "both" ? "Semantic + keyword" : source.match_type === "keyword" ? "Keyword" : "Semantic"} size="small" color="primary" variant="outlined" />}
                           {typeof source.similarity === "number" && <Tooltip title="Clipped cosine similarity, not confidence or answer accuracy"><Chip label={`Cosine similarity ${source.similarity.toFixed(2)}`} size="small" variant="outlined" /></Tooltip>}
@@ -784,6 +828,24 @@ function KnowledgeWorkspace() {
           </Box>
         </Box>
       </Box>
+
+      <Dialog open={Boolean(citationTarget)} fullWidth maxWidth="sm" onClose={() => setCitationTarget(null)}>
+        <DialogTitle>{citationTarget ? `Source ${citationTarget.index + 1}` : "Source reference"}</DialogTitle>
+        {citationTarget && <DialogContent>
+          <Typography fontWeight={700} sx={{ overflowWrap: "anywhere" }}>{citationTarget.source.document}</Typography>
+          <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.8} sx={{ my: 1.5 }}>
+            <SourceProvenance source={citationTarget.source} />
+            <Chip size="small" variant="outlined" label={`Chunk ${citationTarget.source.chunk_index}`} />
+          </Stack>
+          {citationTarget.source.extraction_method === "ocr" && <Alert severity="info" sx={{ mb: 2 }}>This excerpt was recognized using OCR. Check the original scan for accuracy.</Alert>}
+          {sourcePageLabel(citationTarget.source) === "Page unavailable" && <Alert severity="info" sx={{ mb: 2 }}>This PDF was indexed before page tracking. Its original page is unknown.</Alert>}
+          <Paper variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
+            <Typography sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.8 }}>{citationTarget.source.excerpt}</Typography>
+          </Paper>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>Page numbers refer to the uploaded PDF's physical page order, not its printed page labels. Original files are not stored.</Typography>
+        </DialogContent>}
+        <DialogActions><Button onClick={() => setCitationTarget(null)}>Close</Button></DialogActions>
+      </Dialog>
 
       <Dialog open={scopeOpen} fullWidth maxWidth="sm" onClose={() => setScopeOpen(false)}>
         <DialogTitle>Choose documents to search</DialogTitle>
