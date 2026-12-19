@@ -1,0 +1,426 @@
+{
+  "dataset_version": "knowvia-synthetic-v1",
+  "description": "Fictional internal policy passages and manually labeled questions. No production data.",
+  "passages": [
+    {
+      "id": "refund",
+      "document": "finance-handbook.pdf",
+      "page": 1,
+      "text": "Customers may request a refund within 14 calendar days of delivery. The finance team approves eligible refunds. The refund policy reference is KVX-914."
+    },
+    {
+      "id": "refund_payment",
+      "document": "finance-handbook.pdf",
+      "page": 2,
+      "text": "Approved refunds go back to the original payment method within 7 business days after finance approval."
+    },
+    {
+      "id": "exchange",
+      "document": "finance-handbook.pdf",
+      "page": 3,
+      "text": "Product exchanges are permitted for 30 calendar days. Exchanges are handled by the customer service team, not finance."
+    },
+    {
+      "id": "invoice",
+      "document": "finance-handbook.pdf",
+      "page": 4,
+      "text": "Supplier invoices must include purchase order number PO-402 and the supplier's tax registration number."
+    },
+    {
+      "id": "storage",
+      "document": "warehouse-guide.pdf",
+      "page": 1,
+      "text": "The package code ORANGE 928 identifies dry warehouse inventory. Store these packages in the dry warehouse, not in the cold room."
+    },
+    {
+      "id": "inventory",
+      "document": "warehouse-guide.pdf",
+      "page": 2,
+      "text": "The warehouse team reviews inventory every Monday. A confirmed count is entered in the stock ledger."
+    },
+    {
+      "id": "cold",
+      "document": "warehouse-guide.pdf",
+      "page": 3,
+      "text": "Frozen stock bearing code BLUE 617 must be stored at minus 18 degrees Celsius in the cold room. The temperature is checked daily."
+    },
+    {
+      "id": "dispatch",
+      "document": "warehouse-guide.pdf",
+      "page": 4,
+      "text": "Orders received before noon are dispatched within two business days. Delivery time depends on destination."
+    },
+    {
+      "id": "access",
+      "document": "it-security.pdf",
+      "page": 1,
+      "text": "Employee access badges are deactivated within 24 hours after the employee's final working day. Access requests are approved by the security team."
+    },
+    {
+      "id": "mfa",
+      "document": "it-security.pdf",
+      "page": 2,
+      "text": "Multi-factor authentication is mandatory for all employee email and administrative accounts. Hardware security keys may be used."
+    },
+    {
+      "id": "backup",
+      "document": "it-security.pdf",
+      "page": 3,
+      "text": "Encrypted database backups are created every night, retained for 35 days, and restoration is tested monthly."
+    },
+    {
+      "id": "incident",
+      "document": "it-security.pdf",
+      "page": 4,
+      "text": "Critical security incidents must be reported to incident response via ticket SEC-301 within one hour of discovery."
+    },
+    {
+      "id": "leave",
+      "document": "people-policy.pdf",
+      "page": 1,
+      "text": "Permanent employees receive 18 days of annual leave each year. Submit leave requests through the HR portal."
+    },
+    {
+      "id": "sick",
+      "document": "people-policy.pdf",
+      "page": 2,
+      "text": "Employees receive 10 days of sick leave annually. A medical certificate is required after three consecutive sick days."
+    },
+    {
+      "id": "onboard",
+      "document": "people-policy.pdf",
+      "page": 3,
+      "text": "New employees complete orientation, privacy training and device setup during their first five working days."
+    },
+    {
+      "id": "expenses",
+      "document": "people-policy.pdf",
+      "page": 4,
+      "text": "Business travel expenses must be submitted within 15 calendar days of returning. Attach receipts and manager approval."
+    },
+    {
+      "id": "api",
+      "document": "engineering-guide.pdf",
+      "page": 1,
+      "text": "The public status endpoint is GET /health. It returns the service version and liveness status without a user token."
+    },
+    {
+      "id": "retry",
+      "document": "engineering-guide.pdf",
+      "page": 2,
+      "text": "A client may retry requests that are safe and idempotent after a transient network error. Use exponential backoff and jitter."
+    },
+    {
+      "id": "release",
+      "document": "engineering-guide.pdf",
+      "page": 3,
+      "text": "Production releases require one code reviewer and passing automated tests. The staging environment is deployed before production."
+    },
+    {
+      "id": "rate",
+      "document": "engineering-guide.pdf",
+      "page": 4,
+      "text": "The standard API service plan allows 120 requests per minute per workspace. HTTP 429 indicates a rate limit."
+    },
+    {
+      "id": "retention",
+      "document": "privacy-guide.pdf",
+      "page": 1,
+      "text": "Deleted production documents are removed from new retrieval results immediately. Existing saved conversations can retain excerpts until deleted."
+    },
+    {
+      "id": "exports",
+      "document": "privacy-guide.pdf",
+      "page": 2,
+      "text": "Workspace administrators can request a data export in JSON format. Exports are available for download for 48 hours."
+    },
+    {
+      "id": "support",
+      "document": "support-guide.pdf",
+      "page": 1,
+      "text": "Priority P1 incidents receive an initial response within 30 minutes. P2 incidents receive an initial response within four business hours."
+    },
+    {
+      "id": "contact",
+      "document": "support-guide.pdf",
+      "page": 2,
+      "text": "Non-urgent support tickets should include a concise issue description, affected feature, and steps to reproduce."
+    },
+    {
+      "id": "billing",
+      "document": "billing-guide.pdf",
+      "page": 1,
+      "text": "Monthly subscription invoices are issued on the first day of each month. Billing questions should be sent to the billing support team."
+    },
+    {
+      "id": "trial",
+      "document": "billing-guide.pdf",
+      "page": 2,
+      "text": "The free trial lasts 21 days and does not require a payment card. Trial workspaces have a separate usage quota."
+    }
+  ],
+  "cases": [
+    {
+      "id": "q01",
+      "question": "What is the time limit for reference KVX-914?",
+      "relevant_ids": [
+        "refund"
+      ],
+      "required_groups": [
+        [
+          "14 calendar days",
+          "fourteen calendar days",
+          "14 days",
+          "fourteen days"
+        ]
+      ],
+      "expected_answer": "14 calendar days after delivery."
+    },
+    {
+      "id": "q02",
+      "question": "How long after approval will my money return?",
+      "relevant_ids": [
+        "refund_payment"
+      ],
+      "required_groups": [
+        [
+          "7 business days",
+          "seven business days"
+        ]
+      ],
+      "expected_answer": "7 business days after finance approval."
+    },
+    {
+      "id": "q03",
+      "question": "Where do packages marked ORANGE 928 go, and when is inventory reviewed?",
+      "relevant_ids": [
+        "storage",
+        "inventory"
+      ],
+      "required_groups": [
+        [
+          "dry warehouse"
+        ],
+        [
+          "Monday"
+        ]
+      ],
+      "expected_answer": "Dry warehouse; inventory every Monday."
+    },
+    {
+      "id": "q04",
+      "question": "What temperature is required for BLUE 617 frozen stock?",
+      "relevant_ids": [
+        "cold"
+      ],
+      "required_groups": [
+        [
+          "minus 18",
+          "-18",
+          "negative 18"
+        ]
+      ],
+      "expected_answer": "Minus 18 degrees Celsius."
+    },
+    {
+      "id": "q05",
+      "question": "How quickly should a critical incident be reported and which ticket is used?",
+      "relevant_ids": [
+        "incident"
+      ],
+      "required_groups": [
+        [
+          "one hour",
+          "1 hour",
+          "60 minutes"
+        ],
+        [
+          "SEC-301"
+        ]
+      ],
+      "expected_answer": "Within one hour via SEC-301."
+    },
+    {
+      "id": "q06",
+      "question": "For how long are backups kept, and how often are restore tests?",
+      "relevant_ids": [
+        "backup"
+      ],
+      "required_groups": [
+        [
+          "35 days",
+          "thirty five days"
+        ],
+        [
+          "monthly",
+          "every month"
+        ]
+      ],
+      "expected_answer": "35 days, restoration tested monthly."
+    },
+    {
+      "id": "q07",
+      "question": "Where do I request time off and what is the annual vacation allowance?",
+      "relevant_ids": [
+        "leave"
+      ],
+      "required_groups": [
+        [
+          "18 days",
+          "eighteen days"
+        ],
+        [
+          "HR portal"
+        ]
+      ],
+      "expected_answer": "18 days through the HR portal."
+    },
+    {
+      "id": "q08",
+      "question": "What is the rate limit and HTTP status when it is exceeded?",
+      "relevant_ids": [
+        "rate"
+      ],
+      "required_groups": [
+        [
+          "120 requests",
+          "120 per minute",
+          "120 requests per minute"
+        ],
+        [
+          "429"
+        ]
+      ],
+      "expected_answer": "120 requests/minute/workspace; HTTP 429."
+    },
+    {
+      "id": "q09",
+      "question": "If I delete an uploaded document, can previous saved chat excerpts still exist?",
+      "relevant_ids": [
+        "retention"
+      ],
+      "required_groups": [
+        [
+          "saved conversations",
+          "saved chats",
+          "previous conversations",
+          "existing conversations"
+        ],
+        [
+          "retain",
+          "remain",
+          "still exist",
+          "may contain",
+          "can contain"
+        ]
+      ],
+      "expected_answer": "Yes, saved conversations may retain excerpts until deleted."
+    },
+    {
+      "id": "q10",
+      "question": "How long does a workspace export stay downloadable?",
+      "relevant_ids": [
+        "exports"
+      ],
+      "required_groups": [
+        [
+          "48 hours",
+          "forty eight hours",
+          "2 days",
+          "two days"
+        ]
+      ],
+      "expected_answer": "48 hours."
+    },
+    {
+      "id": "q11",
+      "question": "When is a response expected for a high-priority P1 support ticket?",
+      "relevant_ids": [
+        "support"
+      ],
+      "required_groups": [
+        [
+          "30 minutes",
+          "thirty minutes"
+        ]
+      ],
+      "expected_answer": "30 minutes."
+    },
+    {
+      "id": "q12",
+      "question": "What is the free trial duration and does it need a credit card?",
+      "relevant_ids": [
+        "trial"
+      ],
+      "required_groups": [
+        [
+          "21 days",
+          "twenty one days"
+        ],
+        [
+          "does not require",
+          "no payment card",
+          "no credit card",
+          "not require"
+        ]
+      ],
+      "expected_answer": "21 days, no payment card required."
+    },
+    {
+      "id": "q13",
+      "question": "What should I attach when claiming business travel expenses, and how soon?",
+      "relevant_ids": [
+        "expenses"
+      ],
+      "required_groups": [
+        [
+          "15 calendar days",
+          "fifteen calendar days",
+          "15 days"
+        ],
+        [
+          "receipts"
+        ],
+        [
+          "manager approval"
+        ]
+      ],
+      "expected_answer": "Within 15 calendar days of return, attach receipts and manager approval."
+    },
+    {
+      "id": "q14",
+      "question": "How long are exchanges allowed compared with refund requests?",
+      "relevant_ids": [
+        "refund",
+        "exchange"
+      ],
+      "required_groups": [
+        [
+          "30 calendar days",
+          "thirty calendar days",
+          "30 days"
+        ],
+        [
+          "14 calendar days",
+          "fourteen calendar days",
+          "14 days"
+        ]
+      ],
+      "expected_answer": "Exchanges: 30 days; refunds: 14 days."
+    },
+    {
+      "id": "q15",
+      "question": "How much does employee office parking cost?",
+      "relevant_ids": [],
+      "required_groups": [],
+      "expected_answer": "No evidence in the synthetic corpus."
+    },
+    {
+      "id": "q16",
+      "question": "What exact interest rate applies to employee home loans?",
+      "relevant_ids": [],
+      "required_groups": [],
+      "expected_answer": "No evidence in the synthetic corpus."
+    }
+  ]
+}

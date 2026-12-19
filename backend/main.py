@@ -44,7 +44,7 @@ logger = logging.getLogger("knowvia")
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.6.0",
+    version="1.7.0",
 )
 
 cors_origins = [
@@ -79,7 +79,7 @@ def on_startup() -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.6.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.7.0"}
 
 
 @app.get("/auth/me")

@@ -489,6 +489,9 @@ function KnowledgeWorkspace() {
       <Button fullWidth variant="contained" startIcon={<AddRounded />} disabled={busy} onClick={handleNewChat}>
         New conversation
       </Button>
+      <Button fullWidth variant="outlined" href="/evaluation" disabled={busy || uploading} startIcon={<DescriptionOutlined />}>
+        RAG evaluation
+      </Button>
 
       <Box>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>

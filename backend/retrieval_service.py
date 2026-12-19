@@ -3,6 +3,7 @@ import logging
 import math
 import os
 from threading import Lock
+from typing import Literal
 
 from sqlalchemy import func, literal_column, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -17,6 +18,9 @@ _RERANKER = None
 _RERANKER_FAILED = False
 _MODEL_LOCK = Lock()
 
+# Evaluation-only mode override. Normal API calls omit it and preserve existing behavior.
+RetrievalMode = Literal["semantic", "hybrid_rrf", "hybrid_rrf_cross_encoder"]
+
 
 def _scope(statement, user_sub: str, document_ids: list[int] | None):
     # Every query, including the final hydration query, applies the same
@@ -29,9 +33,11 @@ def _scope(statement, user_sub: str, document_ids: list[int] | None):
     return statement
 
 
-def _score_pairs(query: str, passages: list[str]) -> list[float] | None:
+def _score_pairs(query: str, passages: list[str], enabled: bool | None = None) -> list[float] | None:
     global _RERANKER, _RERANKER_FAILED
-    if os.getenv("RAG_RERANKER_ENABLED", "false").strip().lower() not in {"1", "true", "yes"}:
+    if enabled is None:
+        enabled = os.getenv("RAG_RERANKER_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+    if not enabled:
         return None
     # Serialize model initialization and prediction; avoid concurrent,
     # expensive CPU inference. Failure leaves the rank-fusion path usable.
@@ -59,6 +65,7 @@ def retrieve_sources(
     db: Session, user_sub: str, document_ids: list[int] | None,
     original_query: str, retrieval_query: str, question_embedding: list[float],
     top_k: int,
+    mode: RetrievalMode | None = None,
 ) -> tuple[list[SourceOut], RetrievalMethod]:
     """Retrieve two bounded candidate lists, fuse ranks, and optionally rerank.
 
@@ -73,7 +80,7 @@ def retrieve_sources(
     semantic_ids = list(db.execute(semantic_stmt).scalars())
 
     keyword_ids: list[int] = []
-    terms = keyword_query(original_query, retrieval_query)
+    terms = keyword_query(original_query, retrieval_query) if mode != "semantic" else ""
     if terms:
         # Fixed regconfig matches the expression GIN index in migration 004.
         # The tsquery string is a bound SQL parameter, not SQL interpolation.
@@ -111,7 +118,8 @@ def retrieve_sources(
     # Bound CPU work to the top fused candidates; no separate model download
     # or paid API is needed for the default rank-fusion path.
     rerank_candidates = fused[:max(20, top_k)]
-    scores = _score_pairs(retrieval_query, [rows[r.chunk_id].content for r in rerank_candidates])
+    reranker_enabled = None if mode is None else mode == "hybrid_rrf_cross_encoder"
+    scores = _score_pairs(retrieval_query, [rows[r.chunk_id].content for r in rerank_candidates], reranker_enabled)
     score_by_id = {}
     if scores is not None:
         try:
