@@ -1,4 +1,4 @@
-# Standalone PRIVATE AWS staging stack (2 GB demo profile). Do NOT merge with docker-compose.yml.
+# Standalone PRIVATE AWS staging stack. Do NOT merge with docker-compose.yml.
 # All published ports bind to loopback on the VPS; use an SSH tunnel.
 services:
   db:
@@ -18,10 +18,7 @@ services:
       timeout: 5s
       retries: 20
       start_period: 25s
-    # Small database footprint; sufficient for a tiny staging dataset.
-    command: ["postgres", "-c", "shared_buffers=48MB", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=32MB", "-c", "max_connections=25"]
-    mem_limit: 384m
-    memswap_limit: 512m
+    mem_limit: 512m
     logging: &bounded_logs
       driver: json-file
       options:
@@ -50,11 +47,7 @@ services:
       KNOWVIA_CONCURRENT_ASKS: "1"
       KNOWVIA_CONCURRENT_UPLOADS: "1"
       KNOWVIA_LLM_CALLS_PER_USER_DAY: "20"
-      KNOWVIA_GLOBAL_LLM_CALLS_PER_DAY: "30"
-      KNOWVIA_ASKS_PER_DAY: "20"
-      KNOWVIA_UPLOADS_PER_DAY: "5"
-      KNOWVIA_MAX_DOCUMENTS: "15"
-      KNOWVIA_MAX_CHUNKS: "2000"
+      KNOWVIA_GLOBAL_LLM_CALLS_PER_DAY: "50"
       RAG_RERANKER_ENABLED: "false"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
@@ -71,9 +64,8 @@ services:
       timeout: 6s
       retries: 5
       start_period: 90s
-    # CPU embedding/OCR may use disk swap; watch actual usage.
-    mem_limit: 1536m
-    memswap_limit: 3g
+    mem_limit: 2500m
+    memswap_limit: 4g
     security_opt:
       - no-new-privileges:true
     logging: *bounded_logs
@@ -93,8 +85,7 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
       NEXT_TELEMETRY_DISABLED: "1"
-    mem_limit: 384m
-    memswap_limit: 768m
+    mem_limit: 600m
     security_opt:
       - no-new-privileges:true
     logging: *bounded_logs
@@ -112,8 +103,7 @@ services:
         condition: service_healthy
       frontend:
         condition: service_started
-    mem_limit: 96m
-    memswap_limit: 128m
+    mem_limit: 128m
     security_opt:
       - no-new-privileges:true
     logging: *bounded_logs

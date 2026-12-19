@@ -1,0 +1,32 @@
+# Deployment-only CPU image. Keep backend/Dockerfile and local CI unchanged.
+FROM python:3.11-slim
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/home/knowvia \
+    HF_HOME=/home/knowvia/.cache/huggingface \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential poppler-utils tesseract-ocr tesseract-ocr-eng util-linux libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pin CPU-only PyTorch so a CUDA wheel cannot silently inflate the image.
+# If your existing requirements pin a different torch version, resolve that
+# conflict explicitly rather than removing this check.
+ARG TORCH_CPU_VERSION=2.10.0
+COPY requirements.txt .
+RUN python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_CPU_VERSION}+cpu" \
+    && printf 'torch==%s+cpu\n' "${TORCH_CPU_VERSION}" > /tmp/constraints.txt \
+    && python -m pip install --constraint /tmp/constraints.txt -r requirements.txt \
+    && python -m pip check \
+    && python -c "import torch; assert torch.version.cuda is None, 'CUDA wheel is not permitted'; from sentence_transformers import SentenceTransformer; print('CPU backend imports OK')" \
+    && rm /tmp/constraints.txt
+
+RUN groupadd --gid 10001 knowvia && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin knowvia \
+    && mkdir -p /home/knowvia/.cache/huggingface \
+    && chown -R knowvia:knowvia /home/knowvia/.cache
+COPY --chown=knowvia:knowvia . .
+USER knowvia
+EXPOSE 8000
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
