@@ -1,0 +1,128 @@
+# Standalone PRIVATE AWS staging stack (2 GB demo profile). Do NOT merge with docker-compose.yml.
+# All published ports bind to loopback on the VPS; use an SSH tunnel.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: knowvia_aws
+      POSTGRES_PASSWORD: ${KNOWVIA_DB_ADMIN_PASSWORD:?Run deploy/setup-env.sh}
+      KNOWVIA_DB_PASSWORD: ${KNOWVIA_DB_PASSWORD:?Run deploy/setup-env.sh}
+    volumes:
+      - aws_pgdata:/var/lib/postgresql/data
+      - ./deploy/init-postgres.sql:/docker-entrypoint-initdb.d/01-knowvia.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d knowvia_aws"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 25s
+    # Small database footprint; sufficient for a tiny staging dataset.
+    command: ["postgres", "-c", "shared_buffers=48MB", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=32MB", "-c", "max_connections=25"]
+    mem_limit: 384m
+    memswap_limit: 512m
+    logging: &bounded_logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [private_db]
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../deploy/Dockerfile.backend.cpu
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg2://knowvia_app:${KNOWVIA_DB_PASSWORD:?Run deploy/setup-env.sh}@db:5432/knowvia_aws
+      COGNITO_REGION: ${COGNITO_REGION:?Run deploy/setup-env.sh}
+      AWS_REGION: ${COGNITO_REGION}
+      AWS_DEFAULT_REGION: ${COGNITO_REGION}
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:?Run deploy/setup-env.sh}
+      COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:?Run deploy/setup-env.sh}
+      COGNITO_APP_CLIENT_ID: ${COGNITO_CLIENT_ID}
+      CORS_ORIGINS: http://localhost:8080
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      KNOWVIA_LLM_ENABLED: ${KNOWVIA_LLM_ENABLED:-false}
+      KNOWVIA_EXPOSE_API_DOCS: "false"
+      KNOWVIA_CONCURRENT_ASKS: "1"
+      KNOWVIA_CONCURRENT_UPLOADS: "1"
+      KNOWVIA_LLM_CALLS_PER_USER_DAY: "20"
+      KNOWVIA_GLOBAL_LLM_CALLS_PER_DAY: "30"
+      KNOWVIA_ASKS_PER_DAY: "20"
+      KNOWVIA_UPLOADS_PER_DAY: "5"
+      KNOWVIA_MAX_DOCUMENTS: "15"
+      KNOWVIA_MAX_CHUNKS: "2000"
+      RAG_RERANKER_ENABLED: "false"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - model_cache:/home/knowvia/.cache/huggingface
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4).close()"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 90s
+    # CPU embedding/OCR may use disk swap; watch actual usage.
+    mem_limit: 1536m
+    memswap_limit: 3g
+    security_opt:
+      - no-new-privileges:true
+    logging: *bounded_logs
+    networks: [private_db, app_network]
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: /api
+        NEXT_PUBLIC_COGNITO_REGION: ${COGNITO_REGION}
+        NEXT_PUBLIC_COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID}
+        NEXT_PUBLIC_COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID}
+        NEXT_TELEMETRY_DISABLED: "1"
+    restart: unless-stopped
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+      NEXT_TELEMETRY_DISABLED: "1"
+    mem_limit: 384m
+    memswap_limit: 768m
+    security_opt:
+      - no-new-privileges:true
+    logging: *bounded_logs
+    networks: [app_network]
+
+  gateway:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./deploy/nginx.staging.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    mem_limit: 96m
+    memswap_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    logging: *bounded_logs
+    networks: [app_network]
+
+networks:
+  private_db:
+    internal: true
+  app_network:
+volumes:
+  aws_pgdata:
+  model_cache:
