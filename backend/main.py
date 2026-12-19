@@ -10,13 +10,15 @@ load_dotenv()
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from sentence_transformers import SentenceTransformer
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from auth import require_user
-from models import ChatTurn, Chunk, Conversation, Document, get_db, init_db
+from models import ChatTurn, Chunk, Conversation, Document, SessionLocal, get_db, init_db
 from schemas import AskRequest, AskResponse, DocumentOut, SourceOut
 from document_service import (
     extract_document_text,
@@ -29,6 +31,7 @@ from conversation_context import (
     MAX_HISTORY_TURNS, RetrievalQuery, build_retrieval_query,
     grounded_answer_messages, select_recent_history,
 )
+from streaming_service import stream_answer_events
 from conversation_service import (
     router as conversation_router,
     get_owned_conversation,
@@ -41,7 +44,7 @@ logger = logging.getLogger("knowvia")
 app = FastAPI(
     title="Knowvia AI",
     description="Generative AI knowledge management and document retrieval API.",
-    version="1.3.0",
+    version="1.4.0",
 )
 
 cors_origins = [
@@ -76,7 +79,7 @@ def on_startup() -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "Knowvia AI", "version": "1.3.0"}
+    return {"status": "ok", "service": "Knowvia AI", "version": "1.4.0"}
 
 
 @app.get("/auth/me")
@@ -252,12 +255,9 @@ def rewrite_with_openai(messages: list[dict[str, str]]) -> str | None:
         return None
 
 
-@app.post("/ask", response_model=AskResponse)
-def ask_question(
-    payload: AskRequest,
-    db: Session = Depends(get_db),
-    user_sub: str = Depends(require_user),
-):
+def prepare_question(
+    payload: AskRequest, db: Session, user_sub: str,
+) -> tuple[RetrievalQuery, list[SourceOut]]:
     # Reject inaccessible conversations before running retrieval or an LLM call.
     if payload.conversation_id is not None:
         get_owned_conversation(db, payload.conversation_id, user_sub)
@@ -326,6 +326,17 @@ def ask_question(
     # Materialize only the required result data and release the database
     # transaction before the potentially slow external model call.
     db.rollback()
+    return retrieval_query, sources
+
+
+@app.post("/ask", response_model=AskResponse)
+def ask_question(
+    payload: AskRequest,
+    db: Session = Depends(get_db),
+    user_sub: str = Depends(require_user),
+):
+    # Preserve the original non-streaming API for existing API consumers.
+    retrieval_query, sources = prepare_question(payload, db, user_sub)
     answer, used_llm = generate_answer(
         payload.question, retrieval_query, [source.excerpt for source in sources]
     )
@@ -340,6 +351,75 @@ def ask_question(
             query_rewrite_method=retrieval_query.method,
         ),
         conversation_id=payload.conversation_id,
+    )
+
+
+async def openai_answer_tokens(question: str, query: RetrievalQuery, excerpts: list[str]):
+    """Use an asynchronous provider stream so a cancelled response can close it."""
+    from openai import AsyncOpenAI
+
+    finish_reason = None
+    async with AsyncOpenAI(
+        api_key=os.environ["OPENAI_API_KEY"], timeout=30.0, max_retries=0
+    ) as client:
+        stream = await client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            messages=grounded_answer_messages(question, query, excerpts),
+            temperature=0.2,
+            max_tokens=1800,
+            stream=True,
+        )
+        async with stream:
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                if choice.delta.content:
+                    yield choice.delta.content
+                if choice.finish_reason is not None:
+                    finish_reason = choice.finish_reason
+    # Reject truncation, filtering or an abruptly closed provider stream.
+    if finish_reason != "stop":
+        raise RuntimeError("Model stream ended without normal completion")
+
+
+def save_stream_turn(
+    payload: AskRequest, user_sub: str, response: AskResponse,
+) -> AskResponse:
+    # A request-scoped yield dependency may be closed before StreamingResponse
+    # finishes (depending on FastAPI version). Open a fresh session for commit.
+    with SessionLocal() as db:
+        return save_chat_turn(
+            db=db, user_sub=user_sub, question=payload.question,
+            answer=response, conversation_id=payload.conversation_id,
+        )
+
+
+@app.post("/ask/stream", response_class=StreamingResponse, tags=["Streaming"])
+def ask_question_stream(
+    payload: AskRequest,
+    db: Session = Depends(get_db),
+    user_sub: str = Depends(require_user),
+):
+    # Ownership/validation and retrieval finish before streaming starts. Invalid
+    # requests still get standard HTTP errors, not a successful 200 stream.
+    query, sources = prepare_question(payload, db, user_sub)
+    base = AskResponse(
+        answer="", sources=sources, used_llm=False,
+        document_ids=payload.document_ids,
+        retrieval_query=query.text, query_rewrite_method=query.method,
+    )
+
+    def tokens():
+        return openai_answer_tokens(payload.question, query, [source.excerpt for source in sources])
+
+    async def persist(response: AskResponse) -> AskResponse:
+        return await run_in_threadpool(save_stream_turn, payload, user_sub, response)
+
+    return StreamingResponse(
+        stream_answer_events(base, tokens if os.getenv("OPENAI_API_KEY") else None, persist),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 

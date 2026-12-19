@@ -14,10 +14,11 @@ import {
   AddRounded, AutoAwesomeRounded, ChatBubbleOutlineRounded, CloudUploadRounded,
   ContentCopyRounded, DeleteOutlineRounded, DescriptionOutlined,
   FilterListRounded, FolderOpenRounded, HistoryRounded, LogoutRounded, MenuRounded,
-  RefreshRounded, SearchRounded, SendRounded,
+  RefreshRounded, SearchRounded, SendRounded, StopRounded,
 } from "@mui/icons-material";
 import { useAuth } from "./providers";
 import AuthScreen from "./auth-screen";
+import { readAskStream, type AskResponse, type StreamDraft } from "./stream-client";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -25,24 +26,14 @@ const MAX_SELECTED_DOCUMENTS = 50;
 const FILE_EXTENSIONS = ["pdf", "docx", "txt", "md"];
 
 type DocumentOut = { id: number; filename: string; chunk_count: number };
-type SourceOut = {
-  document: string;
-  document_id?: number | null;
-  chunk_index: number;
-  excerpt: string;
-  similarity?: number;
+type ChatTurn = {
+  id: number;
+  question: string;
+  response?: AskResponse;
+  draft?: StreamDraft;
+  error?: string;
+  stopped?: boolean;
 };
-type AskResponse = {
-  answer: string;
-  sources: SourceOut[];
-  used_llm: boolean;
-  document_ids?: number[] | null;
-  retrieval_query?: string | null;
-  query_rewrite_method?: "direct" | "llm" | "heuristic";
-  conversation_id?: number | null;
-  turn_id?: number | null;
-};
-type ChatTurn = { id: number; question: string; response?: AskResponse; error?: string };
 type ConversationOut = { id: number; title: string; updated_at: string };
 type ConversationDetail = ConversationOut & { turns: ChatTurn[] };
 type Notice = { severity: "success" | "error" | "warning" | "info"; message: string };
@@ -145,6 +136,7 @@ function KnowledgeWorkspace() {
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [canStop, setCanStop] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -156,6 +148,7 @@ function KnowledgeWorkspace() {
   const sourcesRef = useRef<HTMLDivElement>(null);
   const nextTemporaryId = useRef(-1);
   const requestBusy = useRef(false);
+  const streamController = useRef<AbortController | null>(null);
   const uploadBusy = useRef(false);
 
   const busy = asking || switching || deleting;
@@ -228,12 +221,21 @@ function KnowledgeWorkspace() {
   }, [loadDocuments, loadConversations]);
 
   useEffect(() => {
+    // Avoid queuing smooth-scroll animations for every incoming text chunk.
     if (turns.length) {
-      chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      chatEndRef.current?.scrollIntoView({ behavior: asking ? "auto" : "smooth", block: "nearest" });
     }
   }, [turns, asking]);
 
+  useEffect(() => () => { streamController.current?.abort(); }, []);
+
+  function stopGeneration() {
+    streamController.current?.abort();
+    setCanStop(false);
+  }
+
   const handleSignOut = async () => {
+    stopGeneration();
     try {
       await auth.signOut();
     } catch (error) {
@@ -304,6 +306,9 @@ function KnowledgeWorkspace() {
 
     requestBusy.current = true;
     const pendingId = nextTemporaryId.current--;
+    const controller = new AbortController();
+    streamController.current = controller;
+    setCanStop(true);
     setQuestion("");
     setAsking(true);
     setNotice(null);
@@ -311,9 +316,10 @@ function KnowledgeWorkspace() {
     setTurns(previous => [...previous, { id: pendingId, question: cleanedQuestion }]);
 
     try {
-      const response = await apiFetch(`${API_URL}/ask`, {
+      const response = await apiFetch(`${API_URL}/ask/stream`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" },
+        signal: controller.signal,
         body: JSON.stringify({
           question: cleanedQuestion,
           top_k: 4,
@@ -322,7 +328,19 @@ function KnowledgeWorkspace() {
         }),
       });
       if (!response.ok) throw new Error(await readApiError(response));
-      const data: AskResponse = await response.json();
+      const data = await readAskStream(response, {
+        onMeta(meta) {
+          setTurns(previous => previous.map(turn => turn.id === pendingId
+            ? { ...turn, draft: { ...meta, answer: "" } } : turn));
+        },
+        onDelta(text) {
+          setTurns(previous => previous.map(turn => turn.id === pendingId && turn.draft
+            ? { ...turn, draft: { ...turn.draft, answer: turn.draft.answer + text } } : turn));
+        },
+      });
+      // No response is marked saved until the server sends its committed IDs.
+      setCanStop(false);
+      streamController.current = null;
       const savedConversationId = data.conversation_id;
       const savedTurnId = data.turn_id;
       if (typeof savedConversationId !== "number" || typeof savedTurnId !== "number") {
@@ -331,17 +349,24 @@ function KnowledgeWorkspace() {
 
       setConversationId(savedConversationId);
       setTurns(previous => previous.map(turn =>
-        turn.id === pendingId ? { ...turn, id: savedTurnId, response: data } : turn
+        turn.id === pendingId ? { ...turn, id: savedTurnId, response: data, draft: undefined } : turn
       ));
       setSelectedTurnId(previous => previous === pendingId ? savedTurnId : previous);
       await loadConversations();
     } catch (error) {
       setTurns(previous => previous.map(turn =>
         turn.id === pendingId
-          ? { ...turn, error: errorMessage(error, "Unable to generate or save an answer.") }
+          ? { ...turn, stopped: controller.signal.aborted,
+              error: controller.signal.aborted
+                ? "Generation stopped. Saving was not confirmed; refresh history if necessary."
+                : errorMessage(error, "Unable to generate or save an answer.") }
           : turn
       ));
+      // The server may have committed a completed turn just before a disconnect.
+      await loadConversations();
     } finally {
+      if (streamController.current === controller) streamController.current = null;
+      setCanStop(false);
       requestBusy.current = false;
       setAsking(false);
     }
@@ -349,10 +374,6 @@ function KnowledgeWorkspace() {
 
   const handleOpenConversation = async (id: number) => {
     if (requestBusy.current) return;
-    if (conversationId === id) {
-      setMobileOpen(false);
-      return;
-    }
     requestBusy.current = true;
     setSwitching(true);
     setNotice(null);
@@ -419,7 +440,7 @@ function KnowledgeWorkspace() {
   );
   const totalChunks = documents.reduce((total, document) => total + document.chunk_count, 0);
   const selectedTurn = turns.find(turn => turn.id === selectedTurnId);
-  const activeSources = selectedTurn?.response?.sources || [];
+  const activeSources = selectedTurn?.response?.sources ?? selectedTurn?.draft?.sources ?? [];
   const activeTitle = conversations.find(item => item.id === conversationId)?.title;
   const accountName = String(auth.user?.email || auth.user?.name || "Signed-in user");
 
@@ -657,11 +678,23 @@ function KnowledgeWorkspace() {
                                     <Tooltip title="Copy answer"><IconButton aria-label="Copy answer" size="small" onClick={() => void handleCopy(turn.response!.answer)}><ContentCopyRounded fontSize="small" /></IconButton></Tooltip>
                                   </Stack>
                                 </>
-                              ) : turn.error ? (
-                                <Alert severity="error">{turn.error}</Alert>
                               ) : (
-                                <Stack direction="row" alignItems="center" spacing={1.2}>
-                                  <CircularProgress size={18} /><Typography color="text.secondary" variant="body2">Understanding your question, searching documents and saving the answer…</Typography>
+                                <Stack spacing={1.5}>
+                                  {turn.draft?.answer && <Typography sx={{ lineHeight: 1.85, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{turn.draft.answer}</Typography>}
+                                  {turn.draft?.sources.length ? (
+                                    <Button size="small" sx={{ alignSelf: "flex-start" }} onClick={() => {
+                                      setSelectedTurnId(turn.id);
+                                      sourcesRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                                    }}>View {turn.draft.sources.length} retrieved sources</Button>
+                                  ) : null}
+                                  {turn.error ? (
+                                    <Alert severity={turn.stopped ? "info" : "error"}>{turn.error}</Alert>
+                                  ) : (
+                                    <Stack direction="row" alignItems="center" spacing={1.2}>
+                                      <CircularProgress size={18} />
+                                      <Typography color="text.secondary" variant="body2">{turn.draft ? "Generating answer…" : "Understanding your question and searching documents…"}</Typography>
+                                    </Stack>
+                                  )}
                                 </Stack>
                               )}
                             </Box>
@@ -692,10 +725,16 @@ function KnowledgeWorkspace() {
                       <Button size="small" variant="outlined" startIcon={<FilterListRounded fontSize="small" />} disabled={busy || uploading || loadingDocuments} onClick={openScopeDialog} aria-label={`Search scope: ${scopeLabel}`} sx={{ textAlign: "left" }}>
                         {scopeLabel}
                       </Button>
-                      <Button variant="contained" endIcon={asking ? <CircularProgress size={16} color="inherit" /> : <SendRounded />}
-                        disabled={!question.trim() || busy || uploading || loadingDocuments || documents.length === 0 || !scopeReady} onClick={() => void handleAsk()}>
-                        {asking ? "Thinking" : "Ask AI"}
-                      </Button>
+                      {asking ? (
+                        <Button variant="outlined" color="error" startIcon={canStop ? <StopRounded /> : <CircularProgress size={16} color="inherit" />} disabled={!canStop} onClick={stopGeneration}>
+                          {canStop ? "Stop generating" : "Finishing…"}
+                        </Button>
+                      ) : (
+                        <Button variant="contained" endIcon={<SendRounded />}
+                          disabled={!question.trim() || busy || uploading || loadingDocuments || documents.length === 0 || !scopeReady} onClick={() => void handleAsk()}>
+                          Ask AI
+                        </Button>
+                      )}
                     </Stack>
                   </Paper>
                   <Typography variant="caption" display="block" color="text.secondary" textAlign="center" sx={{ mt: 1.5 }}>
