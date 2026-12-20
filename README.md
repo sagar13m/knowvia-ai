@@ -20,6 +20,8 @@ Users can upload documents, ask questions in natural language, inspect supportin
 
 ![Knowvia AI dashboard with documents, saved conversations and source panel](docs/screenshots/workspace-1.png)
 
+### Knowledge Workspace
+
 ![Knowvia AI dashboard with documents, saved conversations and source panel](docs/screenshots/workspace-2.png)
 
 ## Features
@@ -306,7 +308,7 @@ Full Stack Developer | Generative AI Integration
 
 ## License & Acknowledgments
 
-Knowvia AI is distributed under the MIT License. It extends the MIT-licensed [rag-doc-assistant](https://github.com/ManideepKarre/rag-doc-assistant) project by Manideep Karre with a redesigned interface, authentication, advanced retrieval, persistent conversations, security controls, testing and cloud deployment.
+Knowvia AI is distributed under the MIT License.
 
 Original copyright and permission notices must be retained in the [LICENSE](LICENSE) file.
 
