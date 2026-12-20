@@ -1,17 +1,23 @@
+
 services:
+
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: ragdb
+
     ports:
       - "127.0.0.1:5432:5432"
+
     volumes:
       - pgdata:/var/lib/postgresql/data
+
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ragdb"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,25 +25,40 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
+
     depends_on:
       db:
         condition: service_healthy
+
     environment:
       DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/ragdb
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       CORS_ORIGINS: http://localhost:3000
+
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID}
+      COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID}
+
     ports:
       - "127.0.0.1:8000:8000"
 
   frontend:
     build:
       context: ./frontend
+
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_AWS_REGION: ${AWS_REGION:-ap-south-1}
+        NEXT_PUBLIC_COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID}
+        NEXT_PUBLIC_COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID}
+        NEXT_PUBLIC_COGNITO_DOMAIN: ${COGNITO_DOMAIN}
+
     restart: unless-stopped
+
     depends_on:
       - backend
+
     ports:
       - "127.0.0.1:3000:3000"
 

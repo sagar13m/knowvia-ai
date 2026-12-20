@@ -18,7 +18,9 @@ Users can upload documents, ask questions in natural language, inspect supportin
 
 ### Knowledge Workspace
 
-![Knowvia AI dashboard with documents, saved conversations and source panel](docs/screenshots/workspace-1.png)(docs/screenshots/workspace-2.png)
+![Knowvia AI dashboard with documents, saved conversations and source panel](docs/screenshots/workspace-1.png)
+
+![Knowvia AI dashboard with documents, saved conversations and source panel](docs/screenshots/workspace-2.png)
 
 ## Features
 
