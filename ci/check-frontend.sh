@@ -12,7 +12,7 @@ done
 docker run --rm \
   --mount "type=bind,src=$PWD/frontend,dst=/source,readonly" \
   -e CI=true -e NEXT_TELEMETRY_DISABLED=1 \
-  node:20-alpine sh -ec '
+  node:24-alpine sh -ec '
     mkdir -p /tmp/knowvia
     cp -a /source/. /tmp/knowvia/
     cd /tmp/knowvia
